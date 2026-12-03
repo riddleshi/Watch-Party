@@ -1,0 +1,147 @@
+# Watch Party — contributor and Copilot handoff
+
+## Project intent
+
+Create a web application for synchronized watch parties with friends. The
+assignment describes three feature modules. This repository currently contains
+only the account/authentication foundation; do not assume any room or social
+features are implemented.
+
+## Stack decision
+
+Use the same JavaScript/PERN architecture as the project owner's
+[`bored-games`](https://github.com/DiamondHo314/bored-games) repository. The
+assignment's proposed technology list is noted below, but the explicit project
+decision is to use the previous project's tools and patterns.
+
+| Area | Chosen technology | Use |
+| --- | --- | --- |
+| Language | JavaScript | Keep frontend and backend in JavaScript, as in `bored-games`; do not introduce TypeScript without permission. |
+| Frontend | React + Vite + React Router | Client-side UI and routes; same setup as the reference frontend. |
+| Styling | Tailwind CSS | Utility styling; reference project currently uses Tailwind's Vite plugin. |
+| API | Node.js + Express | REST API, same backend model as `bored-games`. |
+| Database | PostgreSQL + `pg` | Use the `pg` pool and parameterized SQL like the reference project. |
+| Authentication | Passport Local + `express-session` + `bcryptjs` | Passport local email/password authentication and server-side session cookies. |
+| Session storage | `express-session` default store | Matches the reference project. Sessions are held in memory and disappear when the API restarts; replace this only after the owner approves a different session-store technology. |
+| Later real-time work | Socket.IO | Consider for room presence, chat, and playback messages when those features begin; not installed or implemented now. |
+| Later peer-to-peer work | Browser WebRTC | Voice/local media transport; Socket.IO may be used for signaling but should not relay large media files. |
+| Deployment | To be decided | The assignment mentions Vercel, but a persistent Express/Socket.IO service needs a compatible host. Decide hosting before real-time implementation. |
+
+### Assignment list versus project decision
+
+The assignment proposes JavaScript and TypeScript, Next.js (React), Express,
+Tailwind CSS, PostgreSQL, Prisma, Vercel, and Socket.IO. The project owner
+explicitly chose PERN exactly as in `bored-games`; therefore this skeleton uses
+JavaScript, Vite/React, Express, PostgreSQL through `pg`, and Tailwind, with no
+Prisma, TypeScript, or Next.js. If the team later wants to change this decision,
+ask the project owner before replacing the stack.
+
+## Requirements, organized by module
+
+### Common workflows
+
+- Register with username, email, and password.
+- Log in to reach an account dashboard.
+- Later: dashboard can expose room history and favorite media.
+- Admin sign-in/control panel is a separate role/feature and is not part of this
+  initial authentication skeleton.
+
+### Module 1 — planned, not implemented
+
+1. Friend search, invite/accept, friend list, online status.
+2. Public/private watch rooms, optional password, source choice, shareable URL.
+3. Saved video URLs: save, tag, remove, start party.
+4. Online source picker for YouTube/MP4 links, validation, preview, embed errors.
+
+### Module 2 — out of current scope
+
+Watch history/re-hosting, join flow/lobby, chat/reactions, scheduled parties.
+
+### Module 3 — out of current scope
+
+Player layouts and host controls, host reassignment/reconnection, invitations by
+email, synchronized playback, live participant panel, WebRTC local-file sharing,
+and room diagnostics.
+
+## Implemented authentication foundation
+
+- Registration with a username, email, and password.
+- Login by email and password.
+- Logout and a session-check endpoint.
+- Minimal authenticated dashboard.
+- PostgreSQL `player` table, following the reference project's naming pattern.
+- Bcrypt password hashing; no plaintext password storage.
+- Passport serializes only the user ID into the session.
+- HttpOnly, SameSite=Lax session cookie with Secure enabled in production.
+- Validation and generic invalid-credentials response; credentials are not
+  written to logs.
+
+The session lifetime is seven days. As in the reference project, Express's
+default in-memory session store is used; sessions disappear when the API process
+restarts. Do not return password hashes or session contents from API routes.
+
+## Repository map
+
+- `frontend/src/` — Vite/React application.
+- `frontend/src/pages/` — landing, login, register, and dashboard route screens.
+- `frontend/src/components/` — shared auth form.
+- `frontend/src/api.js` — credentialed API helper.
+- `backend/app.js` — Express middleware and route mounting.
+- `backend/server.js` — API process startup and database readiness check.
+- `backend/config/passport.js` — Passport Local strategy and session serialization.
+- `backend/controllers/authController.js` — register, login, logout, session check.
+- `backend/routes/authRouter.js` — authentication endpoints.
+- `backend/db/pool.js` — PostgreSQL connection pool, using `DB_HOST`, `DB_USER`,
+  `DB_NAME`, `DB_PASSWORD`, and `DB_PORT`.
+- `backend/db/queries.js` — parameterized SQL helpers, following the reference
+  project's query-module pattern.
+- `backend/db/populatedb.js` — initial `player` table creation, following the
+  reference project's `Client`/SQL-constant pattern.
+
+## API contract
+
+API base URL is `http://localhost:8080` in development:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Liveness/database connectivity check. |
+| `POST` | `/register` | JSON body `{ "username", "email", "password" }`; creates user and logs them in. |
+| `POST` | `/login` | JSON body `{ "email", "password" }`; starts an authenticated session. |
+| `POST` | `/logout` | Destroys the current session and clears its cookie. |
+| `GET` | `/profile` | Returns the signed-in user; returns `401` if unauthenticated. |
+
+Frontend requests must set `credentials: "include"` so the browser sends the
+session cookie. Keep the frontend origin (`http://localhost:5173`) aligned with
+the API's CORS allowlist.
+
+## Local setup
+
+1. Install Node.js and PostgreSQL; create a local database, e.g. `watch_party`.
+2. Copy `backend/.env.example` to `backend/.env`. Set `DB_HOST`, `DB_USER`,
+   `DB_NAME`, `DB_PASSWORD`, `DB_PORT`, and a randomly generated
+   `SESSION_SECRET` (at least 32 characters). Never commit `.env` files or real
+   credentials.
+3. At the repository root run `npm install`, then `npm run db:populate`.
+4. Run both apps with `npm run dev`. Frontend uses port 5173; API uses 8080.
+5. `npm run build` builds the Vite frontend and checks backend JavaScript syntax;
+   `npm test` runs backend authentication input-validation tests.
+
+## Collaboration rules
+
+1. Preserve the JavaScript/Vite/Express/`pg` stack unless the owner approves a
+   change. Do not introduce TypeScript, Next.js, Prisma, or a new framework
+   without asking.
+2. Use parameterized SQL for every database operation, adding query helpers to
+   `backend/db/queries.js`. Keep table definitions in the SQL constant in
+   `backend/db/populatedb.js`, following the reference project's pattern.
+3. Use the existing Passport session for protected API work. Do not add a
+   parallel JWT/session implementation.
+4. Agree on shared table shapes and API payloads before parallel feature work.
+   Keep feature changes focused and update this handoff when decisions/routes
+   change.
+5. Implement Module 1 in small coordinated slices. None of its friend, room,
+   favorite, or online-source features are present yet.
+6. Before Socket.IO/WebRTC work, choose a deployment host that can support the
+   long-lived Express/WebSocket process and agree on room authorization/events.
+7. Keep credentials and session secrets out of logs, responses, and source
+   control.
