@@ -1,12 +1,31 @@
 const { Client } = require('pg');
 require('dotenv').config({ path: require('node:path').join(__dirname, '..', '..', '.env') });
 
-const SQL = `CREATE TABLE IF NOT EXISTS player (
+const SQL = `
+CREATE TABLE IF NOT EXISTS player (
   id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
   username VARCHAR(255) NOT NULL UNIQUE,
   email VARCHAR(255) NOT NULL UNIQUE,
   password VARCHAR(255) NOT NULL
-);`;
+);
+
+CREATE TABLE IF NOT EXISTS rooms (
+  room_code VARCHAR(10) PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  description TEXT,
+  visibility VARCHAR(10) NOT NULL CHECK (visibility IN ('public', 'private')),
+  password_hash VARCHAR(255),
+  max_participants INTEGER NOT NULL CHECK (max_participants BETWEEN 2 AND 10),
+  playback_control VARCHAR(10) NOT NULL CHECK (playback_control IN ('host', 'everyone')),
+  source_type VARCHAR(10) NOT NULL CHECK (source_type IN ('laptop', 'link')),
+  source_url TEXT,
+  host_name VARCHAR(255) NOT NULL,
+  is_locked BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS source_url TEXT;
+`;
 
 async function main() {
   const requiredEnvironmentVariables = [

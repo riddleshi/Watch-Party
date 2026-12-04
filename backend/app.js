@@ -30,16 +30,30 @@ const passport = require('passport');
 const pool = require('./db/pool');
 const configurePassport = require('./config/passport');
 const authRouter = require('./routes/authRouter');
+const roomRouter = require('./routes/roomRouter');
 
 configurePassport(passport);
 
 const app = express();
 const isProduction = process.env.NODE_ENV === 'production';
+const allowedOrigins = new Set([
+  process.env.WEB_ORIGIN || 'http://localhost:5173',
+]);
+
+if (!isProduction) {
+  allowedOrigins.add('http://localhost:5173');
+  allowedOrigins.add('http://127.0.0.1:5173');
+}
 
 if (isProduction) app.set('trust proxy', 1);
 
 app.use(cors({
-  origin: process.env.WEB_ORIGIN || 'http://localhost:5173',
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origin is not allowed by CORS.'));
+  },
   credentials: true,
 }));
 app.use(express.json({ limit: '16kb' }));
@@ -68,6 +82,7 @@ app.get('/health', async (_req, res, next) => {
 });
 
 app.use('/', authRouter);
+app.use('/', roomRouter);
 
 app.use((error, _req, res, _next) => {
   console.error('Unhandled API error:', error);
