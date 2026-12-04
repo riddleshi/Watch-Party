@@ -4,6 +4,7 @@ import { DashboardPage } from './pages/DashboardPage.jsx';
 import { RoomSettingsPage } from './pages/RoomSettingsPage.jsx';
 import { RoomSourcePage } from './pages/RoomSourcePage.jsx';
 import { RoomCreatedPage } from './pages/RoomCreatedPage.jsx';
+import { RoomPlayerPage } from './pages/RoomPlayerPage.jsx';
 
 function CrownDoodle() {
   return (
@@ -99,6 +100,7 @@ export default function App() {
       <Route element={<RoomSettingsPage />} path="/create-room" />
       <Route element={<RoomSourcePage />} path="/create-room/source" />
       <Route element={<RoomCreatedPage />} path="/create-room/created" />
+      <Route element={<RoomPlayerPage />} path="/room/:roomCode" />
       <Route element={<Navigate replace to="/" />} path="*" />
     </Routes>
   );

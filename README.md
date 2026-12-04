@@ -1,8 +1,9 @@
 # Watch Party
 
-Watch Party is a web application for watching videos together remotely. This
-repository starts with the authentication foundation only; Module 1 product
-features are not implemented yet.
+Watch Party is a web application for watching videos together remotely. The
+current starter includes authentication, room creation, and an initial
+YouTube-based watch-room player. Shared real-time playback and presence are not
+implemented yet.
 
 ## Technology
 
@@ -83,3 +84,17 @@ Requirements: Node.js 20.19+ and PostgreSQL.
 
 Register at `/register`, then sign in at `/login`. Successful authentication
 leads to the protected `/dashboard`.
+
+## Watch room player
+
+Create a room from the home screen and choose **Enter Room** to open its host
+view. The share link opens as a viewer and prompts for a password for private
+rooms. In the room, the host preview can add YouTube video URLs to the playlist,
+play/pause, seek, lock or allow viewer controls, change volume, and use
+fullscreen. The side panel contains the participant and playlist sections and
+can be collapsed.
+
+The **View as** selector is a local UI preview, not host authentication. Playlist
+changes, lock state, and playback are currently held in that browser only;
+there is no cross-client synchronization or live participant tracking. Only
+YouTube video links are playable in this first player slice.

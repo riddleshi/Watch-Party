@@ -59,8 +59,20 @@ async function createRoom({
   );
 }
 
+async function getRoomByCode(roomCode) {
+  const { rows } = await pool.query(
+    `SELECT room_code, name, description, visibility, password_hash, max_participants,
+            playback_control, source_type, source_url, host_name, is_locked
+     FROM rooms
+     WHERE room_code = $1`,
+    [roomCode],
+  );
+  return rows[0];
+}
+
 module.exports = {
   createRoom,
+  getRoomByCode,
   getPlayerById,
   getUser,
   registerUser,

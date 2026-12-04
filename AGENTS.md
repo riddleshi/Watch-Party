@@ -3,9 +3,9 @@
 ## Project intent
 
 Create a web application for synchronized watch parties with friends. The
-assignment describes three feature modules. This repository currently contains
-only the account/authentication foundation; do not assume any room or social
-features are implemented.
+assignment describes three feature modules. This repository contains the account/authentication foundation, room creation,
+and an initial watch-room player screen. Do not assume real-time room presence,
+shared playlist state, or synchronized playback is implemented.
 
 ## Stack decision
 
@@ -46,12 +46,20 @@ ask the project owner before replacing the stack.
 - Admin sign-in/control panel is a separate role/feature and is not part of this
   initial authentication skeleton.
 
-### Module 1 — planned, not implemented
+### Module 1 — current status
 
-1. Friend search, invite/accept, friend list, online status.
-2. Public/private watch rooms, optional password, source choice, shareable URL.
-3. Saved video URLs: save, tag, remove, start party.
-4. Online source picker for YouTube/MP4 links, validation, preview, embed errors.
+1. **Partial:** authentication dashboard exists; profile editing, avatar cropping,
+   password changes, and session management are not implemented.
+2. **Partial:** public/private room creation, password hashes, source choice, and
+   share URLs exist. Room join password verification is available.
+3. **Initial player screen implemented:** custom YouTube iframe controls,
+   playlist editing, volume, fullscreen, participant/playlist panels, and local
+   host/viewer/locked-control previews. Playlist and playback state are local to
+   the browser; host controls are not authenticated or synchronized between
+   clients, and participant presence is not live.
+4. **Partial:** YouTube links can be added and embedded in the player. Other
+   video sources, source preview, and broader embed diagnostics are not
+   implemented.
 
 ### Module 2 — out of current scope
 
@@ -84,6 +92,9 @@ restarts. Do not return password hashes or session contents from API routes.
 
 - `frontend/src/` — Vite/React application.
 - `frontend/src/pages/` — landing, login, register, and dashboard route screens.
+- `frontend/src/pages/RoomPlayerPage.jsx` — watch-room player, local playlist,
+  YouTube controls, panel collapse, fullscreen, and host/viewer previews.
+- `frontend/src/utils/youtube.js` — YouTube video URL parsing and validation.
 - `frontend/src/components/` — shared auth form.
 - `frontend/src/api.js` — credentialed API helper.
 - `backend/app.js` — Express middleware and route mounting.
@@ -109,6 +120,16 @@ API base URL is `http://localhost:8080` in development:
 | `POST` | `/login` | JSON body `{ "email", "password" }`; starts an authenticated session. |
 | `POST` | `/logout` | Destroys the current session and clears its cookie. |
 | `GET` | `/profile` | Returns the signed-in user; returns `401` if unauthenticated. |
+| `GET` | `/room/:roomCode` | Returns public room details; private rooms require a password. |
+| `POST` | `/room/:roomCode/join` | Checks a private room password and returns safe room details. |
+
+The room player is at `/room/:roomCode`. The room creator's **Enter Room**
+button opens the host preview; the share URL opens as a viewer. The **View as**
+selector is for testing the two UI states only, not a security boundary. Current
+playlist changes and playback controls are in-memory browser state. They do not
+propagate to other clients or survive a refresh. Do not describe the player as
+synchronized until a separate real-time transport and room authorization model
+are agreed and implemented.
 
 Frontend requests must set `credentials: "include"` so the browser sends the
 session cookie. Keep the frontend origin (`http://localhost:5173`) aligned with
@@ -124,7 +145,7 @@ the API's CORS allowlist.
 3. At the repository root run `npm install`, then `npm run db:populate`.
 4. Run both apps with `npm run dev`. Frontend uses port 5173; API uses 8080.
 5. `npm run build` builds the Vite frontend and checks backend JavaScript syntax;
-   `npm test` runs backend authentication input-validation tests.
+   `npm test` runs backend input-validation and frontend YouTube URL parsing tests.
 
 ## Collaboration rules
 
@@ -139,8 +160,9 @@ the API's CORS allowlist.
 4. Agree on shared table shapes and API payloads before parallel feature work.
    Keep feature changes focused and update this handoff when decisions/routes
    change.
-5. Implement Module 1 in small coordinated slices. None of its friend, room,
-   favorite, or online-source features are present yet.
+5. Continue Module 1 in small coordinated slices. Basic room setup and a local
+   YouTube player screen now exist; friend search/invites, favorites, live
+   participant tracking, and shared playback are still absent.
 6. Before Socket.IO/WebRTC work, choose a deployment host that can support the
    long-lived Express/WebSocket process and agree on room authorization/events.
 7. Keep credentials and session secrets out of logs, responses, and source

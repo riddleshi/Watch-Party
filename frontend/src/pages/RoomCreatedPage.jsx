@@ -127,8 +127,27 @@ export function RoomCreatedPage() {
 
           <div className="room-created-actions">
             <div>
-              <button className="room-enter-button" disabled type="button">Enter Room</button>
-              <p className="room-field-hint">Joining and playback will be added later.</p>
+              <Link
+                className="room-home-button"
+                state={{
+                  room: {
+                    roomCode,
+                    name: settings.name,
+                    description: settings.description,
+                    visibility: settings.visibility,
+                    maxParticipants: settings.maxParticipants,
+                    playbackControl: settings.playbackControl,
+                    sourceType: source.sourceType,
+                    sourceUrl: source.sourceUrl,
+                    hostName: settings.hostName,
+                    isLocked: settings.playbackControl === 'host',
+                  },
+                }}
+                to={`/room/${encodeURIComponent(roomCode)}?view=host`}
+              >
+                Enter Room
+              </Link>
+              <p className="room-field-hint">You are entering as the host.</p>
             </div>
             <Link className="room-home-button" to="/">Back to Home</Link>
           </div>
