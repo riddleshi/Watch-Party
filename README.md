@@ -28,17 +28,51 @@ routes, and contributor handoff.
 
 Requirements: Node.js 20.19+ and PostgreSQL.
 
-1. Copy `backend/.env.example` to the repository root as `.env` and set the PostgreSQL
-   connection values and replace `SESSION_SECRET` with a randomly generated
-   value of at least 32 characters. Do not use the example value as a secret.
-2. From the repository root, install dependencies and create the database table:
+1. Create a PostgreSQL role and database if you do not already have them. For
+   example, in `psql`:
+
+   ```sql
+   CREATE ROLE watch_party_user WITH LOGIN PASSWORD 'replace_with_a_local_password';
+   CREATE DATABASE watch_party OWNER watch_party_user;
+   ```
+
+   If you already have a PostgreSQL role, use it instead of creating
+   `watch_party_user`.
+2. Create a `.env` file in the **repository root** (not in `backend/`) with your
+   PostgreSQL connection details:
+
+   ```env
+   DB_HOST=localhost
+   DB_USER=watch_party_user
+   DB_NAME=watch_party
+   DB_PASSWORD=replace_with_your_postgres_password
+   DB_PORT=5432
+   SESSION_SECRET=paste_a_random_secret_here
+   ```
+
+   Generate a session secret with
+   `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+   Set `DB_USER` and `DB_PASSWORD` to the role and password you use, and never
+   commit `.env` or share its contents.
+3. From the repository root, install dependencies, then create the database
+   table. Either use the root script:
 
    ```sh
    npm install
    npm run db:populate
    ```
 
-3. Start the frontend and API:
+   Or run the database script directly from the backend directory:
+
+   ```sh
+   cd backend
+   node db/populatedb.js
+   cd ..
+   ```
+
+   The script reads `.env` from the repository root and creates the `player`
+   table; it does not add sample users.
+4. From the repository root, start the frontend and API:
 
    ```sh
    npm run dev
