@@ -2,35 +2,85 @@ import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthPage } from './pages/AuthPage.jsx';
 import { DashboardPage } from './pages/DashboardPage.jsx';
 
+function CrownDoodle() {
+  return (
+    <svg aria-hidden="true" className="home-card-icon crown-doodle" viewBox="0 0 128 86">
+      <path
+        d="M18 22 42 39 62 8 81 39 108 20 99 68 27 68Z"
+        fill="#f17b58"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        strokeWidth="5"
+      />
+      <path
+        d="m27 68 72 1"
+        fill="none"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="5"
+      />
+    </svg>
+  );
+}
+
+function FriendsDoodle() {
+  return (
+    <svg aria-hidden="true" className="home-card-icon friends-doodle" viewBox="0 0 150 100">
+      <path
+        d="m18 87 19-30 20 30Zm73 0 19-31 21 31Z"
+        fill="#ffcf57"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        strokeWidth="3"
+      />
+      <path
+        d="m43 91 31-48 34 48Z"
+        fill="#ffd45c"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        strokeWidth="3"
+      />
+      <circle cx="37" cy="48" r="15" fill="#ffd45c" stroke="currentColor" strokeWidth="3" />
+      <circle cx="112" cy="49" r="15" fill="#ffd45c" stroke="currentColor" strokeWidth="3" />
+      <circle cx="75" cy="31" r="21" fill="#ffd45c" stroke="currentColor" strokeWidth="3" />
+    </svg>
+  );
+}
+
 function HomePage() {
   return (
-    <main className="flex min-h-screen items-center justify-center px-6 py-16">
-      <section className="w-full max-w-3xl text-center">
-        <p className="mb-5 text-sm font-semibold uppercase tracking-[0.3em] text-violet-300">
-          Watch Party
-        </p>
-        <h1 className="text-5xl font-semibold tracking-tight sm:text-7xl">
-          Good stories are
-          <span className="block text-violet-300">better together.</span>
-        </h1>
-        <p className="mx-auto mt-6 max-w-xl text-lg leading-8 text-zinc-400">
-          A place to watch with friends, wherever they are. Create an account or
-          sign in to get started.
-        </p>
-        <div className="mt-10 flex flex-wrap justify-center gap-4">
-          <Link
-            className="rounded-xl bg-violet-400 px-6 py-3 font-semibold text-zinc-950 transition hover:bg-violet-300"
-            to="/register"
-          >
-            Create account
-          </Link>
-          <Link
-            className="rounded-xl border border-white/15 px-6 py-3 font-semibold text-white transition hover:bg-white/5"
-            to="/login"
-          >
-            Sign in
-          </Link>
+    <main className="home-page">
+      <header className="home-header">
+        <div aria-hidden="true" className="home-header-dots">
+          <span />
+          <span />
+          <span />
+          <span />
         </div>
+        <Link aria-label="Watch Party home" className="home-logo" to="/">
+          <span>Watch</span>
+          <span>Party</span>
+          <span aria-hidden="true" className="home-logo-clock">
+            <span className="home-logo-hand home-logo-hand-long" />
+            <span className="home-logo-hand home-logo-hand-short" />
+            <span className="home-logo-pivot" />
+          </span>
+        </Link>
+        <nav aria-label="Main navigation" className="home-nav">
+          <Link to="/login">Sign in</Link>
+          <Link to="/register">Sign up</Link>
+        </nav>
+      </header>
+
+      <section aria-label="Get started" className="home-actions">
+        <Link className="home-action-card host-card" to="/register">
+          <CrownDoodle />
+          <span>Host a Watch Party</span>
+        </Link>
+        <Link className="home-action-card join-card" to="/login">
+          <FriendsDoodle />
+          <span>Join a Watch Party</span>
+        </Link>
       </section>
     </main>
   );

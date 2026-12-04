@@ -14,8 +14,7 @@ This project follows the JavaScript PERN approach used in
 - **R**eact — UI, served with Vite
 - **N**ode.js — JavaScript runtime
 - **Database access:** `pg` with parameterized SQL, as in the reference project
-- **Authentication:** Passport Local, `express-session`, PostgreSQL session
-  storage, and `bcryptjs`
+- **Authentication:** Passport Local, `express-session`, and `bcryptjs`
 - **Styling:** Tailwind CSS
 
 The assignment also lists TypeScript, Next.js, Prisma, Vercel, and Socket.IO.
@@ -29,8 +28,9 @@ routes, and contributor handoff.
 
 Requirements: Node.js 20.19+ and PostgreSQL.
 
-1. Copy `backend/.env.example` to `backend/.env` and set the PostgreSQL
-   connection values and a strong `SESSION_SECRET`.
+1. Copy `backend/.env.example` to the repository root as `.env` and set the PostgreSQL
+   connection values and replace `SESSION_SECRET` with a randomly generated
+   value of at least 32 characters. Do not use the example value as a secret.
 2. From the repository root, install dependencies and create the database table:
 
    ```sh
