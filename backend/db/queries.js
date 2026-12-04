@@ -26,7 +26,41 @@ async function getPlayerById(id) {
   return rows[0];
 }
 
+async function createRoom({
+  roomCode,
+  name,
+  description,
+  visibility,
+  passwordHash,
+  maxParticipants,
+  playbackControl,
+  sourceType,
+  sourceUrl,
+  hostName,
+}) {
+  await pool.query(
+    `INSERT INTO rooms (
+       room_code, name, description, visibility, password_hash,
+       max_participants, playback_control, source_type, source_url, host_name
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      roomCode,
+      name,
+      description,
+      visibility,
+      passwordHash,
+      maxParticipants,
+      playbackControl,
+      sourceType,
+      sourceUrl,
+      hostName,
+    ],
+  );
+}
+
 module.exports = {
+  createRoom,
   getPlayerById,
   getUser,
   registerUser,
