@@ -1,0 +1,17 @@
+{
+  "name": "watch-party",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"npm:dev --workspace=backend\" \"npm:dev --workspace=frontend\"",
+    "build": "npm run build --workspace=frontend && npm run build --workspace=backend",
+    "test": "npm run test --workspace=backend",
+    "db:populate": "npm run db:populate --workspace=backend"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.0"
+  }
+}
