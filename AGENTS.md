@@ -117,7 +117,7 @@ the API's CORS allowlist.
 ## Local setup
 
 1. Install Node.js and PostgreSQL; create a local database, e.g. `watch_party`.
-2. Copy `backend/.env.example` to `backend/.env`. Set `DB_HOST`, `DB_USER`,
+2. Copy `backend/.env.example` to the repository root as `.env`. Set `DB_HOST`, `DB_USER`,
    `DB_NAME`, `DB_PASSWORD`, `DB_PORT`, and a randomly generated
    `SESSION_SECRET` (at least 32 characters). Never commit `.env` files or real
    credentials.
