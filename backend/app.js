@@ -56,7 +56,7 @@ app.use(cors({
   },
   credentials: true,
 }));
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '1mb' }));
 app.use(session({
   name: 'watchparty.sid',
   secret: process.env.SESSION_SECRET,

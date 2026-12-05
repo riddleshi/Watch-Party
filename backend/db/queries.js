@@ -2,9 +2,9 @@ const pool = require('./pool.js');
 
 async function registerUser(username, email, password) {
   const { rows } = await pool.query(
-    `INSERT INTO player (username, email, password)
-     VALUES ($1, $2, $3)
-     RETURNING id, username, email`,
+    `INSERT INTO player (username, email, password, display_name)
+     VALUES ($1, $2, $3, $1)
+     RETURNING id, username, email, display_name AS "displayName", avatar_url AS "avatarUrl"`,
     [username, email, password],
   );
   return rows[0];
@@ -12,7 +12,9 @@ async function registerUser(username, email, password) {
 
 async function getUser(email) {
   const { rows } = await pool.query(
-    'SELECT id, username, email, password FROM player WHERE email = $1',
+    `SELECT id, username, email, password, display_name AS "displayName",
+        avatar_url AS "avatarUrl"
+     FROM player WHERE email = $1`,
     [email],
   );
   return rows[0];
@@ -20,10 +22,27 @@ async function getUser(email) {
 
 async function getPlayerById(id) {
   const { rows } = await pool.query(
-    'SELECT id, username, email FROM player WHERE id = $1',
+    `SELECT id, username, email, COALESCE(display_name, username) AS "displayName",
+        avatar_url AS "avatarUrl"
+     FROM player WHERE id = $1`,
     [id],
   );
   return rows[0];
+}
+
+async function updatePlayerProfile(id, displayName, avatarUrl) {
+  const { rows } = await pool.query(
+    `UPDATE player
+     SET display_name = $2, avatar_url = $3
+     WHERE id = $1
+     RETURNING id, username, email, display_name AS "displayName", avatar_url AS "avatarUrl"`,
+    [id, displayName, avatarUrl],
+  );
+  return rows[0];
+}
+
+async function updatePlayerPassword(id, passwordHash) {
+  await pool.query('UPDATE player SET password = $2 WHERE id = $1', [id, passwordHash]);
 }
 
 async function createRoom({
@@ -76,4 +95,6 @@ module.exports = {
   getPlayerById,
   getUser,
   registerUser,
+  updatePlayerPassword,
+  updatePlayerProfile,
 };

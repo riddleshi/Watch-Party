@@ -21,11 +21,25 @@ router.post('/login', (req, res, next) => {
 
     return req.logIn(user, (loginError) => {
       if (loginError) return next(loginError);
+      authController.setSessionDetails(req);
       return res.status(200).json({ user: req.user });
     });
   })(req, res, next);
 });
 router.post('/logout', authController.logout);
 router.get('/me', authController.currentUser);
+router.get('/profile', authController.requireAuthentication, authController.currentUser);
+router.put('/profile', authController.requireAuthentication, authController.updateProfile);
+router.post('/security/password', authController.requireAuthentication, authController.changePassword);
+router.get('/sessions', authController.requireAuthentication, authController.listSessions);
+router.post('/sessions/revoke', authController.requireAuthentication, authController.revokeSession);
+router.post('/sessions/revoke-others', authController.requireAuthentication, async (req, res, next) => {
+  try {
+    const revokedSessions = await authController.revokeOtherSessions(req);
+    return res.status(200).json({ revokedSessions });
+  } catch (error) {
+    return next(error);
+  }
+});
 
 module.exports = router;

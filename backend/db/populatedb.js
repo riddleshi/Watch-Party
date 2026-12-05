@@ -6,8 +6,14 @@ CREATE TABLE IF NOT EXISTS player (
   id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
   username VARCHAR(255) NOT NULL UNIQUE,
   email VARCHAR(255) NOT NULL UNIQUE,
-  password VARCHAR(255) NOT NULL
+  password VARCHAR(255) NOT NULL,
+  display_name VARCHAR(80),
+  avatar_url TEXT
 );
+
+ALTER TABLE player ADD COLUMN IF NOT EXISTS display_name VARCHAR(80);
+ALTER TABLE player ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+UPDATE player SET display_name = username WHERE display_name IS NULL;
 
 CREATE TABLE IF NOT EXISTS rooms (
   room_code VARCHAR(10) PRIMARY KEY,

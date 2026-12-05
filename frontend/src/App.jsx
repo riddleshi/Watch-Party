@@ -1,6 +1,6 @@
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthPage } from './pages/AuthPage.jsx';
-import { DashboardPage } from './pages/DashboardPage.jsx';
+import { PersonalDashboardPage } from './pages/PersonalDashboardPage.jsx';
 import { RoomSettingsPage } from './pages/RoomSettingsPage.jsx';
 import { RoomSourcePage } from './pages/RoomSourcePage.jsx';
 import { RoomCreatedPage } from './pages/RoomCreatedPage.jsx';
@@ -96,7 +96,7 @@ export default function App() {
       <Route element={<HomePage />} path="/" />
       <Route element={<AuthPage mode="login" />} path="/login" />
       <Route element={<AuthPage mode="register" />} path="/register" />
-      <Route element={<DashboardPage />} path="/dashboard" />
+      <Route element={<PersonalDashboardPage />} path="/dashboard/*" />
       <Route element={<RoomSettingsPage />} path="/create-room" />
       <Route element={<RoomSourcePage />} path="/create-room/source" />
       <Route element={<RoomCreatedPage />} path="/create-room/created" />
