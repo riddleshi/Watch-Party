@@ -1,7 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
-import { apiRequest } from '../api.js';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { io } from 'socket.io-client';
+import { API_URL, apiRequest } from '../api.js';
 import { parseYouTubeVideo } from '../utils/youtube.js';
+import {
+  applyYouTubePlaybackState,
+  getYouTubePlaybackIntent,
+  reconcileYouTubePlayback,
+} from '../utils/youtubePlayback.js';
+import { saveRecentRoom } from '../utils/recentRoom.js';
+
+const YOUTUBE_PLAYER_ERRORS = {
+  2: 'YouTube rejected the video ID as invalid.',
+  5: 'YouTube could not play this video with the HTML5 player.',
+  100: 'This YouTube video is unavailable, private, or has been removed.',
+  101: 'The video owner does not allow playback in embedded players.',
+  150: 'The video owner does not allow playback in embedded players.',
+  153: 'YouTube did not receive the page referrer needed to identify this player.',
+};
 
 let youtubeApiPromise;
 
@@ -40,9 +56,14 @@ function loadYouTubeApi() {
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.floor(seconds % 60);
-  return `${minutes}:${String(remainingSeconds).padStart(2, '0')}`;
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+}
+
+function formatJoinedTime(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? 'Just now'
+    : date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
 function PlayerIcon({ name }) {
@@ -61,25 +82,37 @@ function PlayerIcon({ name }) {
   if (name === 'fullscreen') {
     return <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4" /></svg>;
   }
+  if (name === 'link') {
+    return <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.1 0l3-3A5 5 0 0 0 13 2.9l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.1 0l-3 3A5 5 0 0 0 11 21.1l1.7-1.7" /></svg>;
+  }
+  if (name === 'sync') {
+    return <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.6 9A7 7 0 0 1 18 6l2 2M4 16l2 2a7 7 0 0 0 12.4-3" /></svg>;
+  }
   return <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>;
 }
 
 export function RoomPlayerPage() {
   const { roomCode = '' } = useParams();
   const location = useLocation();
-  const [searchParams] = useSearchParams();
-  const [previewRole, setPreviewRole] = useState(
-    searchParams.get('view') === 'host' ? 'host' : 'viewer',
+  const navigate = useNavigate();
+  const hostStorageKey = `watch-party.host.${roomCode}`;
+  const [hostToken, setHostToken] = useState(
+    () => location.state?.hostToken || sessionStorage.getItem(hostStorageKey) || '',
   );
   const [room, setRoom] = useState(location.state?.room ?? null);
+  const [roomError, setRoomError] = useState('');
+  const [needsJoin, setNeedsJoin] = useState(false);
+  const [needsPassword, setNeedsPassword] = useState(false);
+  const [displayName, setDisplayName] = useState('');
+  const [role, setRole] = useState('viewer');
+  const [password, setPassword] = useState('');
+  const [isJoining, setIsJoining] = useState(false);
+  const [socketStatus, setSocketStatus] = useState('connecting');
+  const [participants, setParticipants] = useState([]);
   const [playlist, setPlaylist] = useState([]);
   const [currentVideoId, setCurrentVideoId] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const [videoError, setVideoError] = useState('');
-  const [roomError, setRoomError] = useState('');
-  const [password, setPassword] = useState('');
-  const [needsPassword, setNeedsPassword] = useState(false);
-  const [isLoading, setIsLoading] = useState(!location.state?.room);
   const [isLocked, setIsLocked] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -90,71 +123,219 @@ export function RoomPlayerPage() {
   const [playerError, setPlayerError] = useState('');
   const [panelOpen, setPanelOpen] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [syncStatus, setSyncStatus] = useState('Connecting…');
+  const [toasts, setToasts] = useState([]);
+  const [shareMessage, setShareMessage] = useState('');
+  const [playbackRevision, setPlaybackRevision] = useState(0);
   const playerMountRef = useRef(null);
   const playerRef = useRef(null);
+  const playerVolumeRef = useRef(volume);
   const playerFrameRef = useRef(null);
+  const socketRef = useRef(null);
+  const playbackRef = useRef(null);
+  const playbackUpdateRef = useRef({ action: 'resync', force: true });
+  const autoplayBlockedRef = useRef(false);
+  const roleRef = useRef('viewer');
+  const participantIdRef = useRef('');
+  const serverOffsetRef = useRef(0);
+  const currentVideoIdRef = useRef('');
   const progressTimerRef = useRef(null);
-  const seededPlaylistRef = useRef(false);
-  const role = previewRole;
-  const canControlPlayback = role === 'host' || !isLocked;
-  const currentVideo = playlist.find((item) => item.videoId === currentVideoId);
+  const syncTimerRef = useRef(null);
+  const seekTimerRef = useRef(null);
+  const toastSequenceRef = useRef(0);
+
+  const isHost = role === 'host';
+  const isJoined = room?.isJoined === true;
+  const canControlPlayback = isHost || !isLocked;
+
+  useEffect(() => {
+    setHostToken(
+      location.state?.hostToken || sessionStorage.getItem(hostStorageKey) || '',
+    );
+  }, [hostStorageKey, location.state?.hostToken]);
+
+  const addToast = useCallback((message, kind = 'notice') => {
+    const id = ++toastSequenceRef.current;
+    setToasts((current) => [...current, { id, message, kind }].slice(-4));
+    window.setTimeout(() => {
+      setToasts((current) => current.filter((toast) => toast.id !== id));
+    }, 4000);
+  }, []);
+
+  const expectedHostPosition = useCallback((state = playbackRef.current) => {
+    if (!state) return 0;
+    if (!state.isPlaying) return state.position;
+    const serverNow = Date.now() + serverOffsetRef.current;
+    return Math.max(0, state.position + (serverNow - state.updatedAt) / 1000);
+  }, []);
+
+  const applyPlaybackState = useCallback((state, action, force = false) => {
+    const player = playerRef.current;
+    if (!player || !state?.videoId || !isReady) return;
+    const target = expectedHostPosition(state);
+    applyYouTubePlaybackState(
+      player,
+      state,
+      currentVideoIdRef,
+      target,
+      action,
+      force,
+    );
+  }, [expectedHostPosition, isReady]);
+  playerVolumeRef.current = volume;
 
   useEffect(() => {
     let active = true;
-    if (location.state?.room) {
-      setRoom(location.state.room);
+    if (location.state?.room?.isHost && hostToken) {
+      sessionStorage.setItem(hostStorageKey, hostToken);
+      setRoom({ ...location.state.room, isHost: true, isJoined: true });
+      setRole('host');
+      setDisplayName(location.state.room.hostName ?? '');
       setIsLocked(Boolean(
         location.state.room.isLocked ||
         location.state.room.playbackControl === 'host',
       ));
-      setIsLoading(false);
+      setNeedsJoin(false);
       return () => {
         active = false;
       };
     }
 
-    setIsLoading(true);
-    apiRequest(`/room/${encodeURIComponent(roomCode)}`)
+    apiRequest(`/room/${encodeURIComponent(roomCode)}`, {
+      headers: hostToken ? { 'X-Room-Host-Token': hostToken } : {},
+    })
       .then(({ room: roomDetails }) => {
-        if (active) {
-          setRoom(roomDetails);
-          setIsLocked(Boolean(roomDetails.isLocked || roomDetails.playbackControl === 'host'));
-          setNeedsPassword(false);
-          setRoomError('');
+        if (!active) return;
+        setRoom(roomDetails);
+        setRole(roomDetails.isHost ? 'host' : 'viewer');
+        if (roomDetails.isJoined) {
+          setDisplayName(roomDetails.displayName ?? '');
+          setNeedsJoin(false);
+          setIsLocked(Boolean(
+            roomDetails.isLocked ||
+            roomDetails.playbackControl === 'host',
+          ));
+        } else {
+          setNeedsJoin(true);
         }
       })
       .catch((error) => {
         if (!active) return;
         if (error.message === 'Enter the room password to continue.') {
           setNeedsPassword(true);
-          setRoomError('');
+          setNeedsJoin(true);
         } else {
           setRoomError(error.message);
         }
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
       });
 
     return () => {
       active = false;
     };
-  }, [location.state, roomCode]);
+  }, [hostStorageKey, hostToken, location.state, roomCode]);
 
   useEffect(() => {
-    if (!room || seededPlaylistRef.current) return;
-    seededPlaylistRef.current = true;
-    const initialVideo = room.sourceType === 'link' ? parseYouTubeVideo(room.sourceUrl) : null;
-    if (initialVideo) {
-      setPlaylist([initialVideo]);
-      setCurrentVideoId(initialVideo.videoId);
-    } else if (room.sourceType === 'link' && room.sourceUrl) {
-      setPlayerError('This player currently supports YouTube video links.');
-    }
-  }, [room]);
+    if (!room || !isJoined) return undefined;
+    const socket = io(API_URL, {
+      autoConnect: false,
+      withCredentials: true,
+      auth: { roomCode, hostToken },
+      reconnection: true,
+    });
+    socketRef.current = socket;
+    setSocketStatus('connecting');
+    setSyncStatus('Connecting…');
+
+    socket.on('connect', () => {
+      setSocketStatus('connected');
+      setRoomError('');
+    });
+    socket.on('disconnect', () => {
+      setSocketStatus('reconnecting');
+      setSyncStatus('Connecting…');
+    });
+    socket.on('connect_error', (error) => {
+      setSocketStatus('disconnected');
+      setRoomError(error.message || 'Could not connect to this watch room.');
+    });
+    socket.on('room:joined', (data) => {
+      roleRef.current = data.role;
+      setRole(data.role);
+      participantIdRef.current = data.participantId;
+      try {
+        saveRecentRoom(sessionStorage, {
+          roomCode,
+          name: room?.name,
+          role: data.role,
+        });
+      } catch (error) {
+        setRoomError(
+          error instanceof Error
+            ? `Room connected, but its rejoin shortcut could not be saved: ${error.message}`
+            : 'Room connected, but its rejoin shortcut could not be saved.',
+        );
+      }
+      setRoom((current) => current && ({
+        ...current,
+        isHost: data.role === 'host',
+        isJoined: true,
+      }));
+      setParticipants(data.participants);
+      setIsLocked(Boolean(data.playbackState.controlsLocked));
+      playbackRef.current = data.playbackState;
+      playbackUpdateRef.current = { action: 'resync', force: true };
+      serverOffsetRef.current = data.serverNow - Date.now();
+      setPlaylist(data.playbackState.playlist);
+      setCurrentVideoId(data.playbackState.videoId ?? '');
+      setIsPlaying(Boolean(data.playbackState.isPlaying));
+      setSyncStatus(data.role === 'host' ? 'Host playback' : 'In sync');
+      setPlaybackRevision((revision) => revision + 1);
+    });
+    socket.on('participants:update', setParticipants);
+    socket.on('participant:event', ({ type, participant }) => {
+      if (!participant || participant.participantId === participantIdRef.current) return;
+      const messages = {
+        joined: `${participant.displayName} joined the room.`,
+        reconnected: `${participant.displayName} reconnected.`,
+        left: `${participant.displayName} left the room.`,
+      };
+      if (messages[type]) addToast(messages[type], type === 'left' ? 'leave' : 'join');
+    });
+    socket.on('playback:update', (update) => {
+      const nextState = update.state;
+      if (!nextState) return;
+      playbackRef.current = nextState;
+      autoplayBlockedRef.current = false;
+      playbackUpdateRef.current = {
+        action: update.action,
+        force: Boolean(update.force),
+      };
+      serverOffsetRef.current = update.serverNow - Date.now();
+      setPlaylist(nextState.playlist);
+      setIsLocked(Boolean(nextState.controlsLocked));
+      setCurrentVideoId(nextState.videoId ?? '');
+      setIsPlaying(Boolean(nextState.isPlaying));
+
+      setPlaybackRevision((revision) => revision + 1);
+      if (update.action === 'resync' && update.force) {
+        setSyncStatus('In sync');
+        addToast('Jumped back to the host’s playback position.', 'sync');
+      }
+    });
+    socket.on('room:error', ({ message }) => {
+      addToast(message || 'The room action could not be completed.', 'error');
+    });
+    socket.connect();
+
+    return () => {
+      socket.removeAllListeners();
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [addToast, hostToken, isJoined, room?.name, roomCode]);
 
   useEffect(() => {
-    if (!room || needsPassword || roomError || !playerMountRef.current) return undefined;
+    if (!room || !isJoined) return undefined;
     let active = true;
 
     loadYouTubeApi()
@@ -174,34 +355,52 @@ export function RoomPlayerPage() {
           events: {
             onReady: (event) => {
               setIsReady(true);
-              event.target.setVolume(volume);
-              if (currentVideoId) event.target.cueVideoById(currentVideoId);
+              event.target.setVolume(playerVolumeRef.current);
             },
             onStateChange: (event) => {
               const playing = event.data === YT.PlayerState.PLAYING;
               setIsPlaying(playing);
+              if (playing) autoplayBlockedRef.current = false;
+              if (event.data === YT.PlayerState.ENDED && roleRef.current === 'host') {
+                socketRef.current?.emit('playback:command', {
+                  type: 'pause',
+                  position: playerRef.current?.getDuration?.() ?? 0,
+                });
+              }
               if (progressTimerRef.current) {
                 window.clearInterval(progressTimerRef.current);
                 progressTimerRef.current = null;
               }
               if (playing) {
+                setPlayerError('');
                 progressTimerRef.current = window.setInterval(() => {
                   const player = playerRef.current;
                   if (!player) return;
                   setCurrentTime(player.getCurrentTime() || 0);
                   setDuration(player.getDuration() || 0);
-                  const title = player.getVideoData()?.title;
-                  const playingId = player.getVideoData()?.video_id;
-                  if (title && playingId) {
+                  const videoData = player.getVideoData?.();
+                  if (videoData?.title && videoData.video_id) {
                     setPlaylist((items) => items.map((item) => (
-                      item.videoId === playingId ? { ...item, title } : item
+                      item.videoId === videoData.video_id
+                        ? { ...item, title: videoData.title }
+                        : item
                     )));
                   }
                 }, 750);
               }
             },
-            onError: () => {
-              setPlayerError('YouTube could not play this video. It may not allow embedding.');
+            onError: (event) => {
+              currentVideoIdRef.current = '';
+              setPlayerError(
+                YOUTUBE_PLAYER_ERRORS[event.data] ??
+                `YouTube player reported error code ${event.data}.`,
+              );
+            },
+            onAutoplayBlocked: () => {
+              autoplayBlockedRef.current = true;
+              setPlayerError(
+                'Your browser blocked automatic playback. Press Play on this device to resume.',
+              );
             },
           },
         });
@@ -213,21 +412,26 @@ export function RoomPlayerPage() {
     return () => {
       active = false;
       if (progressTimerRef.current) window.clearInterval(progressTimerRef.current);
+      currentVideoIdRef.current = '';
       playerRef.current?.destroy();
       playerRef.current = null;
       setIsReady(false);
     };
-  }, [needsPassword, room, roomError]);
+  }, [isJoined]);
 
   useEffect(() => {
-    if (isReady && currentVideoId) {
-      playerRef.current?.cueVideoById(currentVideoId);
-      setCurrentTime(0);
-      setDuration(0);
-      setIsPlaying(false);
-      setPlayerError('');
+    const state = playbackRef.current;
+    if (!state) return;
+    if (!state.videoId) {
+      playerRef.current?.stopVideo();
+      currentVideoIdRef.current = '';
+      return;
     }
-  }, [currentVideoId, isReady]);
+    if (!isReady) return;
+
+    const { action, force } = playbackUpdateRef.current;
+    applyPlaybackState(state, action, force);
+  }, [applyPlaybackState, isReady, playbackRevision]);
 
   useEffect(() => {
     function updateFullscreenState() {
@@ -237,23 +441,92 @@ export function RoomPlayerPage() {
     return () => document.removeEventListener('fullscreenchange', updateFullscreenState);
   }, []);
 
-  async function submitRoomPassword(event) {
+  useEffect(() => {
+    if (!isReady || isHost || socketStatus !== 'connected') return undefined;
+    syncTimerRef.current = window.setInterval(() => {
+      const state = playbackRef.current;
+      const player = playerRef.current;
+      if (!state?.videoId || !player) {
+        setSyncStatus('In sync');
+        return;
+      }
+
+      if (state.isPlaying && autoplayBlockedRef.current) {
+        setSyncStatus('Playback blocked');
+        return;
+      }
+
+      const correction = reconcileYouTubePlayback(
+        player,
+        state,
+        window.YT?.PlayerState,
+        applyPlaybackState,
+      );
+      if (correction === 'play') {
+        setSyncStatus('Syncing…');
+        return;
+      }
+      if (correction === 'pause' || !state.isPlaying) {
+        setSyncStatus('In sync');
+        return;
+      }
+
+      const expected = expectedHostPosition(state);
+      const actual = player.getCurrentTime?.() ?? 0;
+      const drift = expected - actual;
+      if (Math.abs(drift) <= 1.5) {
+        setSyncStatus('In sync');
+        return;
+      }
+
+      const driftDescription = `${drift > 0 ? 'Behind' : 'Ahead'} by ${Math.max(2, Math.round(Math.abs(drift)))}s`;
+      setSyncStatus(driftDescription);
+      window.setTimeout(() => {
+        player.seekTo(expected, true);
+        setSyncStatus('Syncing…');
+        addToast('Playback drift corrected to match the host.', 'sync');
+        window.setTimeout(() => setSyncStatus('In sync'), 900);
+      }, 120);
+    }, 1000);
+
+    return () => {
+      if (syncTimerRef.current) window.clearInterval(syncTimerRef.current);
+    };
+  }, [addToast, applyPlaybackState, expectedHostPosition, isHost, isReady, socketStatus]);
+
+  useEffect(() => () => {
+    if (seekTimerRef.current) window.clearTimeout(seekTimerRef.current);
+    if (syncTimerRef.current) window.clearInterval(syncTimerRef.current);
+    if (progressTimerRef.current) window.clearInterval(progressTimerRef.current);
+  }, []);
+
+  async function submitJoin(event) {
     event.preventDefault();
     setRoomError('');
-    setIsLoading(true);
+    setIsJoining(true);
     try {
-      const { room: roomDetails } = await apiRequest(
-        `/room/${encodeURIComponent(roomCode)}/join`,
-        { method: 'POST', body: JSON.stringify({ password }) },
-      );
-      setRoom(roomDetails);
-      setIsLocked(Boolean(roomDetails.isLocked || roomDetails.playbackControl === 'host'));
+      const result = await apiRequest(`/room/${encodeURIComponent(roomCode)}/join`, {
+        method: 'POST',
+        headers: hostToken ? { 'X-Room-Host-Token': hostToken } : {},
+        body: JSON.stringify({
+          displayName,
+          ...(needsPassword ? { password } : {}),
+        }),
+      });
+      setRoom(result.room);
+      setRole(result.room.isHost ? 'host' : 'viewer');
+      setDisplayName(result.room.displayName ?? displayName.trim());
+      setIsLocked(Boolean(
+        result.room.isLocked ||
+        result.room.playbackControl === 'host',
+      ));
+      setNeedsJoin(false);
       setNeedsPassword(false);
       setPassword('');
     } catch (error) {
       setRoomError(error.message);
     } finally {
-      setIsLoading(false);
+      setIsJoining(false);
     }
   }
 
@@ -264,36 +537,72 @@ export function RoomPlayerPage() {
       setVideoError('Paste a valid YouTube video link (not a playlist-only link).');
       return;
     }
-    setPlaylist((items) => (
-      items.some((item) => item.videoId === video.videoId) ? items : [...items, video]
-    ));
+    socketRef.current?.emit('playlist:change', {
+      type: 'add',
+      videoId: video.videoId,
+      title: video.title,
+    });
     setVideoError('');
     setPlayerError('');
     setVideoUrl('');
-    if (!currentVideoId) setCurrentVideoId(video.videoId);
   }
 
   function selectVideo(videoId) {
     if (!canControlPlayback) return;
-    setCurrentVideoId(videoId);
-    setPlayerError('');
+    autoplayBlockedRef.current = false;
+    socketRef.current?.emit('playback:command', {
+      type: 'select',
+      videoId,
+      isPlaying: getYouTubePlaybackIntent(
+        playerRef.current,
+        window.YT?.PlayerState,
+        playbackRef.current?.isPlaying ?? isPlaying,
+      ),
+    });
   }
 
   function removeVideo(videoId) {
-    if (role !== 'host') return;
-    setPlaylist((items) => items.filter((item) => item.videoId !== videoId));
-    if (currentVideoId === videoId) {
-      const nextVideo = playlist.find((item) => item.videoId !== videoId);
-      setCurrentVideoId(nextVideo?.videoId ?? '');
-      playerRef.current?.stopVideo();
+    if (!isHost) return;
+    socketRef.current?.emit('playlist:change', { type: 'remove', videoId });
+  }
+
+  function sendPlaybackCommand(type, position) {
+    const player = playerRef.current;
+    if (!canControlPlayback || !player || !socketRef.current?.connected) return;
+    const targetPosition = position ?? player.getCurrentTime?.() ?? 0;
+    const playbackIntent = type === 'seek'
+      ? getYouTubePlaybackIntent(
+        player,
+        window.YT?.PlayerState,
+        playbackRef.current?.isPlaying ?? isPlaying,
+      )
+      : undefined;
+    if (type === 'play' || type === 'seek') autoplayBlockedRef.current = false;
+
+    // Update the local playback state immediately for better responsiveness
+    //huh but this doesnt work because the server is not broadcasting the updated playback state to all participants. I need to make sure that when a user plays or pauses the video, the server updates the playback state and broadcasts it to all connected clients so that everyone stays in sync.
+    // to do that, I need to edit the server code to handle the playback command events correctly and update the playback state accordingly. I also need to make sure that the client code listens for the updated playback state and applies it to the YouTube player. This way, when a user plays or pauses the video, all participants will see the same playback state and stay in sync.
+    //so i need to edit the file named
+    if (type === 'play') {
+      setIsPlaying(true);
+      player.playVideo();
+    } else if (type === 'pause') {
       setIsPlaying(false);
+      player.pauseVideo();
+    } else if (type === 'seek') {
+      player.seekTo(targetPosition, true);
+      setCurrentTime(targetPosition);
     }
+    socketRef.current.emit('playback:command', {
+      type,
+      position: targetPosition,
+      //what about play and pause? I need to make sure that when a user plays or pauses the video, the server updates the playback state and broadcasts it to all connected clients so that everyone stays in sync. To do that, I need to edit the server code to handle the playback command events correctly and update the playback state accordingly. I also need to make sure that the client code listens for the updated playback state and applies it to the YouTube player. This way, when a user plays or pauses the video, all participants will see the same playback state and stay in sync.
+      ...(type === 'seek' ? { isPlaying: playbackIntent } : {}),
+    });
   }
 
   function togglePlayback() {
-    if (!canControlPlayback || !playerRef.current || !currentVideoId) return;
-    if (isPlaying) playerRef.current.pauseVideo();
-    else playerRef.current.playVideo();
+    sendPlaybackCommand(isPlaying ? 'pause' : 'play');
   }
 
   function updateVolume(event) {
@@ -319,8 +628,46 @@ export function RoomPlayerPage() {
   function seekVideo(event) {
     if (!canControlPlayback || !duration) return;
     const nextTime = Number(event.target.value);
-    playerRef.current?.seekTo(nextTime, true);
     setCurrentTime(nextTime);
+    if (seekTimerRef.current) window.clearTimeout(seekTimerRef.current);
+    seekTimerRef.current = window.setTimeout(() => sendPlaybackCommand('seek', nextTime), 180);
+  }
+
+  function setPlaybackLock(locked) {
+    if (!isHost) return;
+    socketRef.current?.emit('room:controls', { locked });
+  }
+
+  function jumpToHost() {
+    if (!socketRef.current?.connected) return;
+    setSyncStatus('Syncing…');
+    socketRef.current.emit('playback:request');
+  }
+
+  async function copyInviteLink() {
+    setShareMessage('');
+    const inviteLink = `${window.location.origin}/room/${encodeURIComponent(roomCode)}`;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard access is unavailable in this browser.');
+      }
+      await navigator.clipboard.writeText(inviteLink);
+      setShareMessage('Invite link copied!');
+      addToast('Room invite link copied.', 'notice');
+    } catch (error) {
+      setShareMessage(
+        error instanceof Error ? error.message : 'Could not copy the room invite link.',
+      );
+    }
+  }
+
+  function leaveRoom() {
+    const socket = socketRef.current;
+    if (!socket?.connected) {
+      navigate('/');
+      return;
+    }
+    socket.timeout(1200).emit('room:leave', () => navigate('/'));
   }
 
   async function toggleFullscreen() {
@@ -333,28 +680,48 @@ export function RoomPlayerPage() {
     }
   }
 
-  if (isLoading) {
-    return <main className="watch-room-status">Loading watch room…</main>;
+  if (roomError && !room) {
+    return (
+      <main className="watch-room-status">
+        <p role="alert">{roomError}</p>
+        <Link to="/">Back to Watch Party</Link>
+      </main>
+    );
   }
 
-  if (needsPassword) {
+  if (needsJoin || !isJoined) {
     return (
       <main className="watch-room-gate">
-        <form className="watch-room-password-card" onSubmit={submitRoomPassword}>
-          <p className="watch-room-eyebrow">Private watch room</p>
-          <h1>Enter the room password</h1>
-          <label htmlFor="watch-room-password">Room password</label>
+        <form className="watch-room-password-card" onSubmit={submitJoin}>
+          <p className="watch-room-eyebrow">{needsPassword ? 'Private watch room' : 'You’re invited'}</p>
+          <h1>{room?.name ?? 'Join this watch room'}</h1>
+          <label htmlFor="watch-room-display-name">Your display name</label>
           <input
-            autoComplete="current-password"
+            autoComplete="nickname"
             className="room-text-input"
-            id="watch-room-password"
-            onChange={(event) => setPassword(event.target.value)}
-            type="password"
-            value={password}
+            id="watch-room-display-name"
+            maxLength={50}
+            onChange={(event) => setDisplayName(event.target.value)}
+            required
+            value={displayName}
           />
+          {needsPassword && (
+            <>
+              <label htmlFor="watch-room-password">Room password</label>
+              <input
+                autoComplete="current-password"
+                className="room-text-input"
+                id="watch-room-password"
+                onChange={(event) => setPassword(event.target.value)}
+                required
+                type="password"
+                value={password}
+              />
+            </>
+          )}
           {roomError && <p className="watch-room-error" role="alert">{roomError}</p>}
-          <button className="watch-room-primary-button" disabled={isLoading} type="submit">
-            Join room
+          <button className="watch-room-primary-button" disabled={isJoining} type="submit">
+            {isJoining ? 'Joining…' : 'Join room'}
           </button>
           <Link className="watch-room-back-link" to="/">Back to Watch Party</Link>
         </form>
@@ -362,13 +729,8 @@ export function RoomPlayerPage() {
     );
   }
 
-  if (roomError || !room) {
-    return (
-      <main className="watch-room-status">
-        <p role="alert">{roomError || 'This watch room could not be found.'}</p>
-        <Link to="/">Back to Watch Party</Link>
-      </main>
-    );
+  if (!room) {
+    return <main className="watch-room-status">Loading watch room…</main>;
   }
 
   return (
@@ -382,20 +744,25 @@ export function RoomPlayerPage() {
           <span>Room {room.roomCode}</span>
         </div>
         <div className="watch-room-top-actions">
-          <label className="watch-room-preview">
-            <span>View as</span>
-            <select
-              aria-label="Preview room as"
-              onChange={(event) => setPreviewRole(event.target.value)}
-              value={role}
-            >
-              <option value="host">Host</option>
-              <option value="viewer">Viewer</option>
-            </select>
-          </label>
-          <Link className="watch-room-leave-link" to="/">Leave room</Link>
+          <span className={`watch-room-connection is-${socketStatus}`}>
+            <i aria-hidden="true" />
+            {socketStatus === 'connected'
+              ? 'Connected'
+              : socketStatus === 'reconnecting'
+                ? 'Reconnecting…'
+                : socketStatus === 'disconnected'
+                  ? 'Disconnected'
+                  : 'Connecting…'}
+          </span>
+          <button className="watch-room-share-button" onClick={copyInviteLink} type="button">
+            <PlayerIcon name="link" />
+            <span>Share invite</span>
+          </button>
+          <button className="watch-room-leave-link" onClick={leaveRoom} type="button">Leave room</button>
         </div>
       </header>
+
+      {roomError && <p className="watch-room-inline-error" role="alert">{roomError}</p>}
 
       <div className="watch-room-content">
         <section aria-label="Watch room player" className="watch-room-main">
@@ -414,7 +781,7 @@ export function RoomPlayerPage() {
               <button
                 aria-label={isPlaying ? 'Pause video' : 'Play video'}
                 className="watch-room-play-button"
-                disabled={!canControlPlayback || !currentVideoId}
+                disabled={!canControlPlayback || !currentVideoId || socketStatus !== 'connected'}
                 onClick={togglePlayback}
                 type="button"
               >
@@ -424,7 +791,7 @@ export function RoomPlayerPage() {
               <input
                 aria-label="Seek video"
                 className="watch-room-seek"
-                disabled={!canControlPlayback || !duration}
+                disabled={!canControlPlayback || !duration || socketStatus !== 'connected'}
                 max={duration || 0}
                 min="0"
                 onChange={seekVideo}
@@ -465,47 +832,78 @@ export function RoomPlayerPage() {
               <span className={`watch-room-lock-mark ${isLocked ? 'is-locked' : 'is-open'}`}>
                 {isLocked ? 'Locked controls' : 'Everyone can control'}
               </span>
-              {role === 'host' && (
+              {isHost ? (
                 <button
                   aria-pressed={!isLocked}
                   className="watch-room-permission-button"
-                  onClick={() => setIsLocked((locked) => !locked)}
+                  disabled={socketStatus !== 'connected'}
+                  onClick={() => setPlaybackLock(!isLocked)}
                   type="button"
                 >
                   {isLocked ? 'Allow anyone to control' : 'Lock viewer controls'}
                 </button>
-              )}
-              {role === 'viewer' && isLocked && (
-                <span className="watch-room-viewer-note">Only the host can control playback</span>
+              ) : (
+                <span className="watch-room-viewer-note">
+                  {isLocked ? 'Only the host can control playback' : 'Playback controls are shared'}
+                </span>
               )}
             </div>
-            <button
-              aria-expanded={panelOpen}
-              className="watch-room-panel-toggle"
-              onClick={() => setPanelOpen((open) => !open)}
-              type="button"
-            >
-              {panelOpen ? 'Hide side panel' : 'Show side panel'}
-            </button>
+            <div className="watch-room-player-actions">
+              {!isHost && (
+                <button
+                  className="watch-room-jump-button"
+                  disabled={socketStatus !== 'connected' || !currentVideoId}
+                  onClick={jumpToHost}
+                  type="button"
+                >
+                  <PlayerIcon name="sync" />
+                  Jump to host
+                </button>
+              )}
+              <span aria-live="polite" className={`watch-room-sync-status status-${syncStatus === 'In sync' ? 'ok' : 'waiting'}`}>
+                <i aria-hidden="true" />
+                {isHost ? 'Host playback' : syncStatus}
+              </span>
+              <button
+                aria-expanded={panelOpen}
+                className="watch-room-panel-toggle"
+                onClick={() => setPanelOpen((open) => !open)}
+                type="button"
+              >
+                {panelOpen ? 'Hide side panel' : 'Show side panel'}
+              </button>
+            </div>
           </div>
+          {shareMessage && <p aria-live="polite" className="watch-room-share-message">{shareMessage}</p>}
         </section>
 
         {panelOpen && (
           <aside aria-label="Room details" className="watch-room-sidebar">
             <section aria-labelledby="participants-heading" className="watch-room-panel-card">
-              <h2 id="participants-heading">Participants</h2>
+              <div className="watch-room-panel-title">
+                <h2 id="participants-heading">Participants</h2>
+                <span>{participants.length}/{room.maxParticipants}</span>
+              </div>
               <ul className="watch-room-participant-list">
-                <li>
-                  <span className="watch-room-avatar">{room.hostName?.slice(0, 1) || 'H'}</span>
-                  <span>{room.hostName || 'Host'} <small>Host</small></span>
-                  <i aria-label="Online" className="watch-room-online-dot" />
-                </li>
-                {role === 'viewer' && (
-                  <li>
-                    <span className="watch-room-avatar is-viewer">Y</span>
-                    <span>You <small>Viewer</small></span>
-                    <i aria-label="Online" className="watch-room-online-dot" />
+                {participants.map((participant) => (
+                  <li key={participant.participantId}>
+                    <span className={`watch-room-avatar ${participant.role === 'host' ? '' : 'is-viewer'}`}>
+                      {participant.displayName.slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="watch-room-participant-copy">
+                      <strong>{participant.displayName}</strong>
+                      <small>
+                        {participant.role === 'host' ? 'Host' : 'Viewer'} · Joined {formatJoinedTime(participant.joinedAt)}
+                      </small>
+                    </span>
+                    <span className={`watch-room-participant-status is-${participant.status}`}>
+                      <i aria-hidden="true" />
+                      {participant.status === 'connected' ? 'Online' : 'Reconnecting'}
+                    </span>
                   </li>
+                ))}
+                {participants.length === 0 && (
+                  <li className="watch-room-empty-participants">Waiting for people to join…</li>
                 )}
               </ul>
             </section>
@@ -521,16 +919,18 @@ export function RoomPlayerPage() {
                     <button
                       aria-current={item.videoId === currentVideoId ? 'true' : undefined}
                       className="watch-room-queue-item"
+                      disabled={!canControlPlayback || socketStatus !== 'connected'}
                       onClick={() => selectVideo(item.videoId)}
                       type="button"
                     >
                       <span className="watch-room-queue-number">{index + 1}.</span>
                       <span className="watch-room-queue-title">{item.title}</span>
                     </button>
-                    {role === 'host' && (
+                    {isHost && (
                       <button
                         aria-label={`Remove ${item.title} from playlist`}
                         className="watch-room-remove-video"
+                        disabled={socketStatus !== 'connected'}
                         onClick={() => removeVideo(item.videoId)}
                         type="button"
                       >
@@ -544,7 +944,7 @@ export function RoomPlayerPage() {
                 )}
               </ul>
 
-              {role === 'host' && (
+              {isHost && (
                 <form className="watch-room-add-video" onSubmit={addVideo}>
                   <label htmlFor="youtube-video-url">Add a YouTube video</label>
                   <div className="watch-room-add-row">
@@ -559,7 +959,11 @@ export function RoomPlayerPage() {
                       type="url"
                       value={videoUrl}
                     />
-                    <button aria-label="Add video to playlist" type="submit">
+                    <button
+                      aria-label="Add video to playlist"
+                      disabled={socketStatus !== 'connected'}
+                      type="submit"
+                    >
                       <PlayerIcon name="add" />
                     </button>
                   </div>
@@ -569,6 +973,14 @@ export function RoomPlayerPage() {
             </section>
           </aside>
         )}
+      </div>
+
+      <div aria-live="polite" className="watch-room-toast-stack">
+        {toasts.map((toast) => (
+          <div className={`watch-room-toast is-${toast.kind}`} key={toast.id}>
+            {toast.message}
+          </div>
+        ))}
       </div>
     </main>
   );

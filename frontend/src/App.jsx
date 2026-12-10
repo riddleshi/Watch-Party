@@ -1,10 +1,13 @@
+import { useEffect, useState } from 'react';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
+import { apiRequest } from './api.js';
 import { AuthPage } from './pages/AuthPage.jsx';
 import { PersonalDashboardPage } from './pages/PersonalDashboardPage.jsx';
 import { RoomSettingsPage } from './pages/RoomSettingsPage.jsx';
 import { RoomSourcePage } from './pages/RoomSourcePage.jsx';
 import { RoomCreatedPage } from './pages/RoomCreatedPage.jsx';
 import { RoomPlayerPage } from './pages/RoomPlayerPage.jsx';
+import { readRecentRoom } from './utils/recentRoom.js';
 
 function CrownDoodle() {
   return (
@@ -52,6 +55,31 @@ function FriendsDoodle() {
 }
 
 function HomePage() {
+  const [authStatus, setAuthStatus] = useState('checking');
+  const [authError, setAuthError] = useState('');
+  const [recentRoom] = useState(() => readRecentRoom(sessionStorage));
+
+  useEffect(() => {
+    let active = true;
+    apiRequest('/profile')
+      .then(({ authenticated }) => {
+        if (active) setAuthStatus(authenticated ? 'signed-in' : 'signed-out');
+      })
+      .catch((error) => {
+        if (!active) return;
+        if (error.status === 401) {
+          setAuthStatus('signed-out');
+          return;
+        }
+        setAuthError(error.message || 'Could not check your account status.');
+        setAuthStatus('signed-out');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
   return (
     <main className="home-page">
       <header className="home-header">
@@ -71,10 +99,22 @@ function HomePage() {
           </span>
         </Link>
         <nav aria-label="Main navigation" className="home-nav">
-          <Link to="/login">Sign in</Link>
-          <Link to="/register">Sign up</Link>
+          {authStatus === 'signed-in' ? (
+            <Link to="/dashboard">Profile</Link>
+          ) : authStatus === 'signed-out' ? (
+            <>
+              <Link to="/login">Sign in</Link>
+              <Link to="/register">Sign up</Link>
+            </>
+          ) : null}
         </nav>
       </header>
+
+      {authError && (
+        <p aria-live="polite" className="home-auth-error" role="status">
+          {authError}
+        </p>
+      )}
 
       <section aria-label="Get started" className="home-actions">
         <Link className="home-action-card host-card" to="/create-room">
@@ -86,6 +126,22 @@ function HomePage() {
           <span>Join a Watch Party</span>
         </Link>
       </section>
+
+      {recentRoom && (
+        <section aria-label="Recently joined room" className="home-rejoin-room">
+          <div>
+            <p className="home-rejoin-eyebrow">PICK UP WHERE YOU LEFT OFF</p>
+            <h1>{recentRoom.name || `Room ${recentRoom.roomCode}`}</h1>
+            <p>You joined as {recentRoom.role === 'host' ? 'the host' : 'a guest'}.</p>
+          </div>
+          <Link
+            className="home-rejoin-link"
+            to={`/room/${encodeURIComponent(recentRoom.roomCode)}`}
+          >
+            Rejoin room
+          </Link>
+        </section>
+      )}
     </main>
   );
 }

@@ -5,11 +5,11 @@ const steps = ['Room Settings', 'Video Source', 'Share'];
 
 export function RoomCreatedPage() {
   const location = useLocation();
-  const { settings, source, roomCode } = location.state ?? {};
+  const { settings, source, roomCode, hostToken } = location.state ?? {};
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState('');
 
-  if (!settings || !source || !roomCode) {
+  if (!settings || !source || !roomCode || !hostToken) {
     return <Navigate replace to="/create-room" />;
   }
 
@@ -130,6 +130,7 @@ export function RoomCreatedPage() {
               <Link
                 className="room-home-button"
                 state={{
+                  hostToken,
                   room: {
                     roomCode,
                     name: settings.name,
@@ -141,9 +142,11 @@ export function RoomCreatedPage() {
                     sourceUrl: source.sourceUrl,
                     hostName: settings.hostName,
                     isLocked: settings.playbackControl === 'host',
+                    isHost: true,
+                    isJoined: true,
                   },
                 }}
-                to={`/room/${encodeURIComponent(roomCode)}?view=host`}
+                to={`/room/${encodeURIComponent(roomCode)}`}
               >
                 Enter Room
               </Link>

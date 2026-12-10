@@ -21,16 +21,20 @@ CREATE TABLE IF NOT EXISTS rooms (
   description TEXT,
   visibility VARCHAR(10) NOT NULL CHECK (visibility IN ('public', 'private')),
   password_hash VARCHAR(255),
+  host_token_hash VARCHAR(255),
   max_participants INTEGER NOT NULL CHECK (max_participants BETWEEN 2 AND 10),
   playback_control VARCHAR(10) NOT NULL CHECK (playback_control IN ('host', 'everyone')),
   source_type VARCHAR(10) NOT NULL CHECK (source_type IN ('laptop', 'link')),
   source_url TEXT,
   host_name VARCHAR(255) NOT NULL,
   is_locked BOOLEAN NOT NULL DEFAULT FALSE,
+  playback_state JSONB NOT NULL DEFAULT '{"videoId":null,"position":0,"isPlaying":false,"updatedAt":0,"playlist":[]}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS source_url TEXT;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS host_token_hash VARCHAR(255);
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS playback_state JSONB NOT NULL DEFAULT '{"videoId":null,"position":0,"isPlaying":false,"updatedAt":0,"playlist":[]}'::jsonb;
 `;
 
 async function main() {

@@ -32,7 +32,7 @@ function AccountFrame({ children, screen, user, onSignOut, error }) {
           </span>
         </Link>
         <nav aria-label="Account navigation" className="home-nav account-header-nav">
-          <Link aria-current={screen === 'dashboard' ? 'page' : undefined} to="/dashboard">Home</Link>
+          <Link to="/">Home</Link>
           <Link aria-current={screen === 'profile' || screen === 'avatar' ? 'page' : undefined} to="/dashboard/profile">Profile</Link>
           <Link aria-current={screen === 'security' ? 'page' : undefined} to="/dashboard/security">Security</Link>
           <button className="account-signout-pill" onClick={onSignOut} type="button">Sign out</button>

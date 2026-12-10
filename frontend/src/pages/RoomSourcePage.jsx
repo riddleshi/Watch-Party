@@ -37,8 +37,13 @@ export function RoomSourcePage() {
         }),
       });
 
-      if (typeof result.roomCode !== 'string' || !result.roomCode) {
-        throw new Error('The room was created, but no room code was returned.');
+      if (
+        typeof result.roomCode !== 'string' ||
+        !result.roomCode ||
+        typeof result.hostToken !== 'string' ||
+        !result.hostToken
+      ) {
+        throw new Error('The room was created, but its host access could not be prepared.');
       }
 
       navigate('/create-room/created', {
@@ -46,6 +51,7 @@ export function RoomSourcePage() {
           settings,
           source: { sourceType, sourceUrl },
           roomCode: result.roomCode,
+          hostToken: result.hostToken,
         },
       });
     } catch (requestError) {

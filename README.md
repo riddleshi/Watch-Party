@@ -2,8 +2,8 @@
 
 Watch Party is a web application for watching videos together remotely. The
 current starter includes authentication, room creation, and an initial
-YouTube-based watch-room player. Shared real-time playback and presence are not
-implemented yet.
+YouTube-based watch-room player with Socket.IO participant presence and
+synchronized playback.
 
 ## Technology
 
@@ -16,12 +16,15 @@ This project follows the JavaScript PERN approach used in
 - **N**ode.js — JavaScript runtime
 - **Database access:** `pg` with parameterized SQL, as in the reference project
 - **Authentication:** Passport Local, `express-session`, and `bcryptjs`
+- **Real-time:** Socket.IO for room presence and playback events
 - **Styling:** Tailwind CSS
 
-The assignment also lists TypeScript, Next.js, Prisma, Vercel, and Socket.IO.
+The assignment also lists TypeScript, Next.js, Prisma, and Vercel.
 Per the project's explicit stack decision, this starter uses JavaScript,
-Vite/React, and `pg` rather than TypeScript, Next.js, or Prisma. Socket.IO and
-real-time features are deferred until the room features are started. See
+Vite/React, and `pg` rather than TypeScript, Next.js, or Prisma. Deploy the API
+as a long-running Render web service, not a serverless function. Live
+participant state is in memory, so run one API instance unless a shared
+Socket.IO adapter is added. See
 [AGENTS.md](./AGENTS.md) for the full technology rationale, current scope,
 routes, and contributor handoff.
 
@@ -71,8 +74,8 @@ Requirements: Node.js 20.19+ and PostgreSQL.
    cd ..
    ```
 
-   The script reads `.env` from the repository root and creates the `player`
-   table; it does not add sample users.
+   The script reads `.env` from the repository root, creates the `player` and
+   `rooms` tables, and adds missing room columns; it does not add sample users.
 4. From the repository root, start the frontend and API:
 
    ```sh
@@ -88,13 +91,25 @@ leads to the protected `/dashboard`.
 ## Watch room player
 
 Create a room from the home screen and choose **Enter Room** to open its host
-view. The share link opens as a viewer and prompts for a password for private
-rooms. In the room, the host preview can add YouTube video URLs to the playlist,
-play/pause, seek, lock or allow viewer controls, change volume, and use
-fullscreen. The side panel contains the participant and playlist sections and
-can be collapsed.
+view. Guests use the share link, enter a display name, and enter a password for
+private rooms. The room screen includes a **Share invite** button, a live
+participant panel with host badge, join time and connection status, join/leave
+notifications, and a collapsible playlist panel.
 
-The **View as** selector is a local UI preview, not host authentication. Playlist
-changes, lock state, and playback are currently held in that browser only;
-there is no cross-client synchronization or live participant tracking. Only
-YouTube video links are playable in this first player slice.
+The host can add YouTube URLs, play/pause, seek, lock or allow viewer controls,
+change volume, and use fullscreen. Playback commands, playlist edits, and
+control-lock changes are broadcast through Socket.IO and playback/playlist
+state is stored in PostgreSQL. Viewers see a sync indicator and are
+automatically re-synced when drift exceeds 1.5 seconds; **Jump to host** requests
+an immediate re-sync. Only YouTube videos are playable.
+
+The creator receives a separate random host credential. Its bcrypt hash is
+stored in the database; the credential itself stays in the creator's browser
+session storage and is not included in the invite URL. The server validates
+host actions; the UI is not the security boundary. Participant presence is
+process-local and clears when the API restarts. The existing Express in-memory
+session store also means guest identity sessions are lost on API restart.
+
+After adding real-time columns, run `npm run db:populate` once against the
+configured database. It adds `host_token_hash` and `playback_state` to existing
+`rooms` tables as needed.

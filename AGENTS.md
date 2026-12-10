@@ -23,9 +23,9 @@ decision is to use the previous project's tools and patterns.
 | Database | PostgreSQL + `pg` | Use the `pg` pool and parameterized SQL like the reference project. |
 | Authentication | Passport Local + `express-session` + `bcryptjs` | Passport local email/password authentication and server-side session cookies. |
 | Session storage | `express-session` default store | Matches the reference project. Sessions are held in memory and disappear when the API restarts; replace this only after the owner approves a different session-store technology. |
-| Later real-time work | Socket.IO | Consider for room presence, chat, and playback messages when those features begin; not installed or implemented now. |
+| Real-time room events | Socket.IO | Live room presence, playlist, control-lock, and playback messages. Run one API instance unless a shared adapter is added. |
 | Later peer-to-peer work | Browser WebRTC | Voice/local media transport; Socket.IO may be used for signaling but should not relay large media files. |
-| Deployment | To be decided | The assignment mentions Vercel, but a persistent Express/Socket.IO service needs a compatible host. Decide hosting before real-time implementation. |
+| Deployment | Render | Run the Express/Socket.IO API as a long-lived web service, not a serverless function. |
 
 ### Assignment list versus project decision
 
@@ -52,11 +52,12 @@ ask the project owner before replacing the stack.
    password changes, and session management are not implemented.
 2. **Partial:** public/private room creation, password hashes, source choice, and
    share URLs exist. Room join password verification is available.
-3. **Initial player screen implemented:** custom YouTube iframe controls,
-   playlist editing, volume, fullscreen, participant/playlist panels, and local
-   host/viewer/locked-control previews. Playlist and playback state are local to
-   the browser; host controls are not authenticated or synchronized between
-   clients, and participant presence is not live.
+3. **Initial real-time slice implemented:** custom YouTube controls,
+   host-authorized playlist and lock controls, synchronized play/pause/seek,
+   drift correction above 1.5 seconds, manual re-sync, live participant list,
+   join/leave notifications, connection status, and invite-link copying.
+   Participant presence and joined timestamps are in server memory and clear
+   on API restart. Multiple API instances need a shared Socket.IO adapter.
 4. **Partial:** YouTube links can be added and embedded in the player. Other
    video sources, source preview, and broader embed diagnostics are not
    implemented.
@@ -92,13 +93,16 @@ restarts. Do not return password hashes or session contents from API routes.
 
 - `frontend/src/` — Vite/React application.
 - `frontend/src/pages/` — landing, login, register, and dashboard route screens.
-- `frontend/src/pages/RoomPlayerPage.jsx` — watch-room player, local playlist,
-  YouTube controls, panel collapse, fullscreen, and host/viewer previews.
+- `frontend/src/pages/RoomPlayerPage.jsx` — watch-room player, Socket.IO client,
+  live participant list, synchronized YouTube playback, drift correction,
+  invite sharing, and panel collapse/fullscreen controls.
 - `frontend/src/utils/youtube.js` — YouTube video URL parsing and validation.
 - `frontend/src/components/` — shared auth form.
 - `frontend/src/api.js` — credentialed API helper.
 - `backend/app.js` — Express middleware and route mounting.
 - `backend/server.js` — API process startup and database readiness check.
+- `backend/realtime/roomRealtime.js` — Socket.IO room authorization, presence,
+  playlist, playback state, and sync event broadcasts.
 - `backend/config/passport.js` — Passport Local strategy and session serialization.
 - `backend/controllers/authController.js` — register, login, logout, session check.
 - `backend/routes/authRouter.js` — authentication endpoints.
@@ -121,15 +125,26 @@ API base URL is `http://localhost:8080` in development:
 | `POST` | `/logout` | Destroys the current session and clears its cookie. |
 | `GET` | `/profile` | Returns the signed-in user; returns `401` if unauthenticated. |
 | `GET` | `/room/:roomCode` | Returns public room details; private rooms require a password. |
-| `POST` | `/room/:roomCode/join` | Checks a private room password and returns safe room details. |
+| `POST` | `/room/:roomCode/join` | Checks a private room password, saves a guest identity in the session, and returns safe room details. |
 
-The room player is at `/room/:roomCode`. The room creator's **Enter Room**
-button opens the host preview; the share URL opens as a viewer. The **View as**
-selector is for testing the two UI states only, not a security boundary. Current
-playlist changes and playback controls are in-memory browser state. They do not
-propagate to other clients or survive a refresh. Do not describe the player as
-synchronized until a separate real-time transport and room authorization model
-are agreed and implemented.
+`POST /createRoom` also returns a one-time `hostToken`; the frontend keeps this
+separate credential in session storage and sends it only to the API/Socket.IO
+server. The database stores its bcrypt hash. Invite links contain only the room
+code. Guests join with `{ "displayName", "password?" }`.
+
+The room player is at `/room/:roomCode`. Socket.IO authorizes hosts with the
+host token and guests with their server-side room session. Events include
+`room:joined`, `participants:update`, `participant:event`, `playback:update`,
+`playback:command`, `playlist:change`, and `room:controls`. Playback and
+playlist state is stored in the room row; live participant records remain in
+server memory. Disconnected participants are retained for 30 seconds to allow
+reconnection.
+
+Viewers compare their position with the latest server playback timestamp and
+seek when drift exceeds 1.5 seconds. **Jump to host** requests an immediate
+state update. Deploy one API instance on Render unless a shared Socket.IO
+adapter is configured. The existing default in-memory Express session store
+also loses guest sessions when the API restarts.
 
 Frontend requests must set `credentials: "include"` so the browser sends the
 session cookie. Keep the frontend origin (`http://localhost:5173`) aligned with
@@ -145,7 +160,7 @@ the API's CORS allowlist.
 3. At the repository root run `npm install`, then `npm run db:populate`.
 4. Run both apps with `npm run dev`. Frontend uses port 5173; API uses 8080.
 5. `npm run build` builds the Vite frontend and checks backend JavaScript syntax;
-   `npm test` runs backend input-validation and frontend YouTube URL parsing tests.
+   `npm test` runs backend validation/realtime tests and frontend YouTube URL parsing tests.
 
 ## Collaboration rules
 
@@ -160,10 +175,10 @@ the API's CORS allowlist.
 4. Agree on shared table shapes and API payloads before parallel feature work.
    Keep feature changes focused and update this handoff when decisions/routes
    change.
-5. Continue Module 1 in small coordinated slices. Basic room setup and a local
-   YouTube player screen now exist; friend search/invites, favorites, live
-   participant tracking, and shared playback are still absent.
-6. Before Socket.IO/WebRTC work, choose a deployment host that can support the
-   long-lived Express/WebSocket process and agree on room authorization/events.
+5. Continue Module 1 in small coordinated slices. Basic room setup, invite
+   joining, real-time participants, and synchronized YouTube playback exist;
+   friend search/invites, favorites, and other video sources are still absent.
+6. Render is the selected host for the persistent Express/Socket.IO API. Do not
+   scale horizontally until a shared Socket.IO adapter is configured.
 7. Keep credentials and session secrets out of logs, responses, and source
    control.
