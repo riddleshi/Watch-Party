@@ -57,7 +57,7 @@ app.use(cors({
   credentials: true,
 }));
 app.use(express.json({ limit: '1mb' }));
-app.use(session({
+const sessionMiddleware = session({
   name: 'watchparty.sid',
   secret: process.env.SESSION_SECRET,
   resave: false,
@@ -68,7 +68,10 @@ app.use(session({
     sameSite: 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000,
   },
-}));
+});
+app.locals.sessionMiddleware = sessionMiddleware;
+app.locals.allowedOrigins = [...allowedOrigins];
+app.use(sessionMiddleware);
 app.use(passport.initialize());
 app.use(passport.session());
 

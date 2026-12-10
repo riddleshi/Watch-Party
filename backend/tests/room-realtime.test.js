@@ -1,0 +1,227 @@
+const assert = require('node:assert/strict');
+const bcrypt = require('bcryptjs');
+const express = require('express');
+const http = require('node:http');
+const session = require('express-session');
+const test = require('node:test');
+const { Server } = require('socket.io');
+const { io: connectSocket } = require('socket.io-client');
+const {
+  initialPlaybackState,
+  installRoomRealtime,
+  parseYouTubeVideoId,
+} = require('../realtime/roomRealtime');
+
+function waitForEvent(socket, eventName, predicate = () => true) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      socket.off(eventName, listener);
+      reject(new Error(`Timed out waiting for ${eventName}.`));
+    }, 4000);
+    const listener = (payload) => {
+      if (!predicate(payload)) return;
+      clearTimeout(timeout);
+      socket.off(eventName, listener);
+      resolve(payload);
+    };
+    socket.on(eventName, listener);
+  });
+}
+
+async function joinAsGuest(origin, roomCode, participantId, displayName) {
+  const response = await fetch(`${origin}/test-join/${participantId}`);
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+
+  const socket = connectSocket(origin, {
+    autoConnect: false,
+    auth: { roomCode },
+    extraHeaders: { Cookie: cookie },
+    transports: ['websocket'],
+  });
+  const joined = waitForEvent(socket, 'room:joined');
+  socket.connect();
+  return { socket, joined, displayName };
+}
+
+test('real-time rooms authorize participants and synchronize playback and presence', async (t) => {
+  const roomCode = 'REALTIME01';
+  const hostToken = 'host-secret-for-realtime-test';
+  const room = {
+    room_code: roomCode,
+    name: 'Realtime test',
+    visibility: 'public',
+    host_name: 'Room host',
+    host_token_hash: await bcrypt.hash(hostToken, 4),
+    max_participants: 4,
+    playback_control: 'host',
+    is_locked: true,
+    source_type: 'link',
+    source_url: 'https://youtu.be/dQw4w9WgXcQ',
+    playback_state: null,
+  };
+  const app = express();
+  const sessionMiddleware = session({
+    secret: 'realtime-test-session-secret',
+    resave: false,
+    saveUninitialized: false,
+  });
+  app.use(sessionMiddleware);
+  app.get('/test-join/:participantId', (req, res) => {
+    req.session.roomJoins = {
+      [roomCode]: {
+        participantId: req.params.participantId,
+        displayName: `Guest ${req.params.participantId}`,
+      },
+    };
+    res.sendStatus(200);
+  });
+
+  const server = http.createServer(app);
+  const ioServer = new Server(server, { cors: { origin: '*' } });
+  ioServer.engine.use(sessionMiddleware);
+  installRoomRealtime(ioServer, {
+    getRoomByCode: async (code) => (code === roomCode ? room : null),
+    updateRoomPlaybackState: async (_code, state) => {
+      room.playback_state = state;
+    },
+    updateRoomControls: async (_code, playbackControl, isLocked) => {
+      room.playback_control = playbackControl;
+      room.is_locked = isLocked;
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const sockets = [];
+  t.after(async () => {
+    for (const socket of sockets) socket.disconnect();
+    await new Promise((resolve) => ioServer.close(resolve));
+  });
+
+  const host = connectSocket(origin, {
+    autoConnect: false,
+    auth: { roomCode, hostToken },
+    transports: ['websocket'],
+  });
+  sockets.push(host);
+  const hostJoined = waitForEvent(host, 'room:joined');
+  host.connect();
+  const hostInfo = await hostJoined;
+  assert.equal(hostInfo.role, 'host');
+  assert.equal(hostInfo.playbackState.videoId, 'dQw4w9WgXcQ');
+  assert.equal(hostInfo.playbackState.controlsLocked, true);
+
+  const guestResult = await joinAsGuest(origin, roomCode, 'one', 'Guest one');
+  sockets.push(guestResult.socket);
+  const guestInfo = await guestResult.joined;
+  assert.equal(guestInfo.role, 'viewer');
+  assert.equal(guestInfo.participants.length, 2);
+
+  const denied = waitForEvent(guestResult.socket, 'room:error');
+  guestResult.socket.emit('playback:command', { type: 'pause', position: 0 });
+  assert.match((await denied).message, /locked/i);
+
+  const hostRosterEvent = waitForEvent(host, 'participant:event', (event) => event.type === 'joined');
+  const secondGuest = await joinAsGuest(origin, roomCode, 'two', 'Guest two');
+  sockets.push(secondGuest.socket);
+  await secondGuest.joined;
+  assert.equal((await hostRosterEvent).participant.displayName, 'Guest two');
+
+  const addedToGuest = waitForEvent(guestResult.socket, 'playback:update', (update) => (
+    update.action === 'playlist-add'
+  ));
+  host.emit('playlist:change', {
+    type: 'add',
+    videoId: 'aqz-KE-bpKQ',
+    title: 'Second video',
+  });
+  assert.equal((await addedToGuest).state.playlist.length, 2);
+
+  const playbackOnGuest = waitForEvent(guestResult.socket, 'playback:update', (update) => (
+    update.action === 'play'
+  ));
+  host.emit('playback:command', { type: 'play', position: 12 });
+  const playingState = await playbackOnGuest;
+  assert.equal(playingState.state.isPlaying, true);
+  assert.equal(playingState.state.position, 12);
+
+  const unlocked = waitForEvent(guestResult.socket, 'playback:update', (update) => (
+    update.action === 'controls'
+  ));
+  host.emit('room:controls', { locked: false });
+  assert.equal((await unlocked).state.controlsLocked, false);
+
+  const selectedAtGuest = waitForEvent(guestResult.socket, 'playback:update', (update) => (
+    update.action === 'select'
+  ));
+  host.emit('playback:command', {
+    type: 'select',
+    videoId: 'aqz-KE-bpKQ',
+    isPlaying: true,
+  });
+  const selectedState = await selectedAtGuest;
+  assert.equal(selectedState.state.videoId, 'aqz-KE-bpKQ');
+  assert.equal(selectedState.state.isPlaying, true);
+
+  const pausedBeforeSeek = waitForEvent(guestResult.socket, 'playback:update', (update) => (
+    update.action === 'pause'
+  ));
+  host.emit('playback:command', { type: 'pause', position: 20 });
+  assert.equal((await pausedBeforeSeek).state.isPlaying, false);
+
+  const seekAtGuest = waitForEvent(guestResult.socket, 'playback:update', (update) => (
+    update.action === 'seek'
+  ));
+  host.emit('playback:command', { type: 'seek', position: 21, isPlaying: true });
+  const seekState = await seekAtGuest;
+  assert.equal(seekState.state.position, 21);
+  assert.equal(seekState.state.isPlaying, true);
+
+  const playOnHost = waitForEvent(host, 'playback:update', (update) => (
+    update.action === 'play' && update.participantId === 'one'
+  ));
+  guestResult.socket.emit('playback:command', { type: 'play', position: 4 });
+  assert.equal((await playOnHost).state.isPlaying, true);
+
+  const pauseOnHost = waitForEvent(host, 'playback:update', (update) => (
+    update.action === 'pause' && update.participantId === 'one'
+  ));
+  guestResult.socket.emit('playback:command', { type: 'pause', position: 17 });
+  assert.equal((await pauseOnHost).state.isPlaying, false);
+
+  const leftToast = waitForEvent(host, 'participant:event', (event) => event.type === 'left');
+  await new Promise((resolve, reject) => {
+    guestResult.socket.timeout(1500).emit('room:leave', (error, response) => {
+      if (error) reject(error);
+      else resolve(response);
+    });
+  });
+  assert.equal((await leftToast).participant.displayName, 'Guest one');
+
+  const rejectedHost = connectSocket(origin, {
+    autoConnect: false,
+    auth: { roomCode, hostToken: 'not-the-host-token' },
+    transports: ['websocket'],
+  });
+  sockets.push(rejectedHost);
+  const rejected = waitForEvent(rejectedHost, 'connect_error');
+  rejectedHost.connect();
+  assert.match((await rejected).message, /join this room/i);
+});
+
+test('initial playback state parses the room YouTube link and ignores malformed stored state', () => {
+  assert.equal(parseYouTubeVideoId('https://youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(parseYouTubeVideoId('https://example.com/watch?v=dQw4w9WgXcQ'), null);
+
+  const state = initialPlaybackState({
+    source_url: 'https://youtu.be/dQw4w9WgXcQ',
+    playback_state: '{not-json',
+    is_locked: false,
+    playback_control: 'everyone',
+  });
+  assert.equal(state.videoId, 'dQw4w9WgXcQ');
+  assert.equal(state.playlist[0].videoId, 'dQw4w9WgXcQ');
+  assert.equal(state.controlsLocked, false);
+});

@@ -36,6 +36,38 @@ function isValidRoomInput({
   );
 }
 
+function isValidDisplayName(displayName) {
+  return (
+    typeof displayName === 'string' &&
+    displayName.trim().length > 0 &&
+    displayName.trim().length <= 50 &&
+    !/[\u0000-\u001f\u007f]/.test(displayName)
+  );
+}
+
+async function isHostRoom(req, room) {
+  const hostToken = req.get('x-room-host-token');
+  if (
+    typeof hostToken !== 'string' ||
+    hostToken.length > 128 ||
+    typeof room.host_token_hash !== 'string' ||
+    !hostToken
+  ) {
+    return false;
+  }
+  return bcrypt.compare(hostToken, room.host_token_hash);
+}
+
+function getRoomJoin(req, roomCode) {
+  return req.session?.roomJoins?.[roomCode] ?? null;
+}
+
+function saveSession(req) {
+  return new Promise((resolve, reject) => {
+    req.session.save((error) => (error ? reject(error) : resolve()));
+  });
+}
+
 async function createRoom(req, res, next) {
   const {
     name,
@@ -64,9 +96,11 @@ async function createRoom(req, res, next) {
   }
 
   try {
+    const hostToken = crypto.randomBytes(32).toString('base64url');
     const passwordHash = visibility === 'private'
       ? await bcrypt.hash(password, 12)
       : null;
+    const hostTokenHash = await bcrypt.hash(hostToken, 12);
     const roomCode = crypto.randomBytes(5).toString('hex').toUpperCase();
 
     await db.createRoom({
@@ -75,6 +109,7 @@ async function createRoom(req, res, next) {
       description: description?.trim() || null,
       visibility,
       passwordHash,
+      hostTokenHash,
       maxParticipants,
       playbackControl,
       sourceType,
@@ -82,13 +117,13 @@ async function createRoom(req, res, next) {
       hostName: hostName.trim(),
     });
 
-    return res.status(201).json({ roomCode });
+    return res.status(201).json({ roomCode, hostToken });
   } catch (error) {
     return next(error);
   }
 }
 
-function roomResponse(room) {
+function roomResponse(room, { isHost = false, join = null } = {}) {
   return {
     roomCode: room.room_code,
     name: room.name,
@@ -100,17 +135,23 @@ function roomResponse(room) {
     sourceUrl: room.source_url,
     hostName: room.host_name,
     isLocked: room.is_locked,
+    isHost,
+    isJoined: isHost || Boolean(join),
+    displayName: isHost ? room.host_name : (join?.displayName ?? null),
   };
 }
 
 async function getRoom(req, res, next) {
   try {
-    const room = await db.getRoomByCode(req.params.roomCode.toUpperCase());
+    const roomCode = req.params.roomCode.toUpperCase();
+    const room = await db.getRoomByCode(roomCode);
     if (!room) return res.status(404).json({ message: 'This watch room could not be found.' });
-    if (room.visibility === 'private') {
+    const isHost = await isHostRoom(req, room);
+    const join = getRoomJoin(req, roomCode);
+    if (room.visibility === 'private' && !isHost && !join) {
       return res.status(403).json({ message: 'Enter the room password to continue.' });
     }
-    return res.status(200).json({ room: roomResponse(room) });
+    return res.status(200).json({ room: roomResponse(room, { isHost, join }) });
   } catch (error) {
     return next(error);
   }
@@ -126,15 +167,41 @@ async function joinRoom(req, res, next) {
   }
 
   try {
-    const room = await db.getRoomByCode(req.params.roomCode.toUpperCase());
+    const roomCode = req.params.roomCode.toUpperCase();
+    const room = await db.getRoomByCode(roomCode);
     if (!room) return res.status(404).json({ message: 'This watch room could not be found.' });
+
+    if (await isHostRoom(req, room)) {
+      return res.status(200).json({ room: roomResponse(room, { isHost: true }) });
+    }
+
+    const existingJoin = getRoomJoin(req, roomCode);
+    if (existingJoin) {
+      return res.status(200).json({ room: roomResponse(room, { join: existingJoin }) });
+    }
+
+    const displayName = req.body?.displayName;
+    if (!isValidDisplayName(displayName)) {
+      return res.status(400).json({ message: 'Enter a display name of 1 to 50 characters.' });
+    }
+
     if (
       room.visibility === 'private' &&
       !(await bcrypt.compare(password ?? '', room.password_hash ?? ''))
     ) {
       return res.status(401).json({ message: 'The room password is incorrect.' });
     }
-    return res.status(200).json({ room: roomResponse(room) });
+
+    const join = {
+      participantId: crypto.randomUUID(),
+      displayName: displayName.trim(),
+    };
+    req.session.roomJoins = {
+      ...req.session.roomJoins,
+      [roomCode]: join,
+    };
+    await saveSession(req);
+    return res.status(200).json({ room: roomResponse(room, { join }) });
   } catch (error) {
     return next(error);
   }
@@ -143,6 +210,9 @@ async function joinRoom(req, res, next) {
 module.exports = {
   createRoom,
   getRoom,
+  getRoomJoin,
+  isHostRoom,
+  isValidDisplayName,
   isValidRoomInput,
   joinRoom,
   roomResponse,

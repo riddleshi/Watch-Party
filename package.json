@@ -8,10 +8,13 @@
   "scripts": {
     "dev": "concurrently -k -n api,web \"npm:dev --workspace=backend\" \"npm:dev --workspace=frontend\"",
     "build": "npm run build --workspace=frontend && npm run build --workspace=backend",
-    "test": "npm run test --workspace=backend && node --test frontend/src/utils/youtube.test.js",
+    "test": "npm run test --workspace=backend && node --test frontend/src/utils/*.test.js",
     "db:populate": "npm run db:populate --workspace=backend"
   },
   "devDependencies": {
     "concurrently": "^9.2.0"
+  },
+  "overrides": {
+    "ws": "^8.23.2"
   }
 }

@@ -51,6 +51,7 @@ async function createRoom({
   description,
   visibility,
   passwordHash,
+  hostTokenHash,
   maxParticipants,
   playbackControl,
   sourceType,
@@ -59,16 +60,17 @@ async function createRoom({
 }) {
   await pool.query(
     `INSERT INTO rooms (
-       room_code, name, description, visibility, password_hash,
+       room_code, name, description, visibility, password_hash, host_token_hash,
        max_participants, playback_control, source_type, source_url, host_name
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [
       roomCode,
       name,
       description,
       visibility,
       passwordHash,
+      hostTokenHash,
       maxParticipants,
       playbackControl,
       sourceType,
@@ -80,13 +82,29 @@ async function createRoom({
 
 async function getRoomByCode(roomCode) {
   const { rows } = await pool.query(
-    `SELECT room_code, name, description, visibility, password_hash, max_participants,
-            playback_control, source_type, source_url, host_name, is_locked
+    `SELECT room_code, name, description, visibility, password_hash, host_token_hash, max_participants,
+            playback_control, source_type, source_url, host_name, is_locked, playback_state
      FROM rooms
      WHERE room_code = $1`,
     [roomCode],
   );
   return rows[0];
+}
+
+async function updateRoomPlaybackState(roomCode, playbackState) {
+  await pool.query(
+    'UPDATE rooms SET playback_state = $2 WHERE room_code = $1',
+    [roomCode, JSON.stringify(playbackState)],
+  );
+}
+
+async function updateRoomControls(roomCode, playbackControl, isLocked) {
+  await pool.query(
+    `UPDATE rooms
+     SET playback_control = $2, is_locked = $3
+     WHERE room_code = $1`,
+    [roomCode, playbackControl, isLocked],
+  );
 }
 
 module.exports = {
@@ -95,6 +113,8 @@ module.exports = {
   getPlayerById,
   getUser,
   registerUser,
+  updateRoomControls,
+  updateRoomPlaybackState,
   updatePlayerPassword,
   updatePlayerProfile,
 };
