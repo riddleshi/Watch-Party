@@ -7,6 +7,11 @@ import { RoomSettingsPage } from './pages/RoomSettingsPage.jsx';
 import { RoomSourcePage } from './pages/RoomSourcePage.jsx';
 import { RoomCreatedPage } from './pages/RoomCreatedPage.jsx';
 import { RoomPlayerPage } from './pages/RoomPlayerPage.jsx';
+import {
+  JoinRoomPage,
+  RoomLobbyPage,
+  RoomPreviewPage,
+} from './pages/RoomJoinPages.jsx';
 import { readRecentRoom } from './utils/recentRoom.js';
 
 function CrownDoodle() {
@@ -121,7 +126,7 @@ function HomePage() {
           <CrownDoodle />
           <span>Host a Watch Party</span>
         </Link>
-        <Link className="home-action-card join-card" to="/login">
+        <Link className="home-action-card join-card" to="/joinRoom">
           <FriendsDoodle />
           <span>Join a Watch Party</span>
         </Link>
@@ -156,6 +161,9 @@ export default function App() {
       <Route element={<RoomSettingsPage />} path="/create-room" />
       <Route element={<RoomSourcePage />} path="/create-room/source" />
       <Route element={<RoomCreatedPage />} path="/create-room/created" />
+      <Route element={<RoomPreviewPage />} path="/roomPreview/:roomCode" />
+      <Route element={<JoinRoomPage />} path="/joinRoom" />
+      <Route element={<RoomLobbyPage />} path="/lobby/:roomCode" />
       <Route element={<RoomPlayerPage />} path="/room/:roomCode" />
       <Route element={<Navigate replace to="/" />} path="*" />
     </Routes>

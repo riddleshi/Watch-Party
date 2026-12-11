@@ -1,40 +1,20 @@
 const bcrypt = require('bcryptjs');
 const db = require('../db/queries');
-const { getRoomJoin } = require('../controllers/roomController');
+const {
+  getRoomJoin,
+  parseParticipantToken,
+} = require('../controllers/roomController');
+const {
+  VIDEO_ID_PATTERN,
+  parseYouTubeVideoId,
+} = require('../utils/youtube');
 
-const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
 const MAX_PLAYLIST_ITEMS = 100;
 const DISCONNECT_GRACE_MS = 30000;
 const roomParticipants = new Map();
 const roomPlaybackStates = new Map();
 const roomQueues = new Map();
 const disconnectTimers = new Map();
-
-function parseYouTubeVideoId(input) {
-  if (typeof input !== 'string' || !input) return null;
-
-  try {
-    const url = new URL(input);
-    if (!['http:', 'https:'].includes(url.protocol)) return null;
-    const hostname = url.hostname.toLowerCase();
-    const segments = url.pathname.split('/').filter(Boolean);
-    let videoId = '';
-
-    if (hostname === 'youtu.be' || hostname === 'www.youtu.be') {
-      videoId = segments[0] ?? '';
-    } else if (
-      ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtube-nocookie.com',
-        'www.youtube-nocookie.com'].includes(hostname)
-    ) {
-      if (segments[0] === 'watch') videoId = url.searchParams.get('v') ?? '';
-      else if (['embed', 'shorts', 'live'].includes(segments[0])) videoId = segments[1] ?? '';
-    }
-
-    return VIDEO_ID_PATTERN.test(videoId) ? videoId : null;
-  } catch {
-    return null;
-  }
-}
 
 function initialPlaybackState(room) {
   let state = room.playback_state;
@@ -109,6 +89,10 @@ function sendRoomError(socket, error, message) {
 
 function installRoomRealtime(io, dependencies = {}) {
   const getRoomByCode = dependencies.getRoomByCode ?? db.getRoomByCode;
+  const getRoomParticipantById = dependencies.getRoomParticipantById ?? db.getRoomParticipantById;
+  const getRoomHostParticipantId = dependencies.getRoomHostParticipantId ?? db.getRoomHostParticipantId;
+  const activateRoomParticipant = dependencies.activateRoomParticipant ?? db.activateRoomParticipant;
+  const setRoomParticipantActive = dependencies.setRoomParticipantActive ?? db.setRoomParticipantActive;
   const updateRoomPlaybackState = dependencies.updateRoomPlaybackState ?? db.updateRoomPlaybackState;
   const updateRoomControls = dependencies.updateRoomControls ?? db.updateRoomControls;
 
@@ -132,18 +116,46 @@ function installRoomRealtime(io, dependencies = {}) {
         typeof room.host_token_hash === 'string' &&
         await bcrypt.compare(hostToken, room.host_token_hash)
       );
-      const guest = getRoomJoin({ session }, roomCode);
+      let tokenGuest = null;
+      const participantToken = parseParticipantToken(socket.handshake.auth?.participantToken);
+      if (participantToken) {
+        const candidate = await getRoomParticipantById(roomCode, participantToken.participantId);
+        if (
+          candidate?.role === 'guest' &&
+          await bcrypt.compare(participantToken.secret, candidate.token_hash ?? '')
+        ) {
+          const activation = await activateRoomParticipant(roomCode, candidate.participant_id);
+          if (activation.status !== 'active') {
+            const messages = {
+              locked: 'This watch room is not accepting new participants.',
+              full: 'This watch room is full.',
+            };
+            return next(new Error(messages[activation.status] || 'Join this room before connecting.'));
+          }
+          tokenGuest = candidate;
+        }
+      }
+      const sessionGuest = getRoomJoin({ session }, roomCode);
+      const guest = tokenGuest ?? sessionGuest;
       if (!host && !guest) {
         return next(new Error('Join this room before connecting.'));
       }
+      const hostParticipantId = host
+        ? await getRoomHostParticipantId(roomCode)
+        : null;
 
       socket.data.roomCode = roomCode;
       socket.data.room = room;
       socket.data.role = host ? 'host' : 'viewer';
       socket.data.participantId = host
-        ? `host:${socket.request.sessionID}`
-        : guest.participantId;
-      socket.data.displayName = host ? room.host_name : guest.displayName;
+        ? (hostParticipantId ?? `host:${socket.request.sessionID}`)
+        : (tokenGuest?.participant_id ?? guest.participantId);
+      socket.data.databaseParticipantId = host
+        ? hostParticipantId
+        : (tokenGuest?.participant_id ?? sessionGuest?.participantId ?? null);
+      socket.data.displayName = host
+        ? room.host_name
+        : (tokenGuest?.display_name ?? guest.displayName);
       return next();
     } catch (error) {
       return next(error);
@@ -151,7 +163,14 @@ function installRoomRealtime(io, dependencies = {}) {
   });
 
   io.on('connection', (socket) => {
-    const { roomCode, room, participantId, displayName, role } = socket.data;
+    const {
+      roomCode,
+      room,
+      participantId,
+      displayName,
+      role,
+      databaseParticipantId,
+    } = socket.data;
     let participants = roomParticipants.get(roomCode);
     if (!participants) {
       participants = new Map();
@@ -184,6 +203,12 @@ function installRoomRealtime(io, dependencies = {}) {
     participant.socketId = socket.id;
     participants.set(participantId, participant);
     socket.join(roomCode);
+    if (databaseParticipantId) {
+      setRoomParticipantActive(roomCode, databaseParticipantId, true).catch((error) => {
+        sendRoomError(socket, error, 'Could not register your room presence.');
+        socket.disconnect(true);
+      });
+    }
 
     let playbackState = roomPlaybackStates.get(roomCode);
     if (!playbackState) {
@@ -401,7 +426,7 @@ function installRoomRealtime(io, dependencies = {}) {
       });
     });
 
-    socket.on('room:leave', (acknowledge) => {
+    socket.on('room:leave', async (acknowledge) => {
       const current = participants.get(participantId);
       if (current?.socketId === socket.id) {
         const timer = disconnectTimers.get(timerKey);
@@ -424,6 +449,15 @@ function installRoomRealtime(io, dependencies = {}) {
           roomPlaybackStates.delete(roomCode);
         }
       }
+      if (databaseParticipantId) {
+        try {
+          await setRoomParticipantActive(roomCode, databaseParticipantId, false);
+        } catch (error) {
+          sendRoomError(socket, error, 'Could not update your room presence.');
+          if (typeof acknowledge === 'function') acknowledge({ ok: false });
+          return;
+        }
+      }
       socket.leave(roomCode);
       if (typeof acknowledge === 'function') acknowledge({ ok: true });
     });
@@ -440,6 +474,11 @@ function installRoomRealtime(io, dependencies = {}) {
         const latest = participants.get(participantId);
         if (!latest || latest.status !== 'reconnecting') return;
         participants.delete(participantId);
+        if (databaseParticipantId) {
+          setRoomParticipantActive(roomCode, databaseParticipantId, false).catch((error) => {
+            sendRoomError(socket, error, 'Could not update your room presence.');
+          });
+        }
         io.to(roomCode).emit('participant:event', {
           type: 'left',
           participant: {

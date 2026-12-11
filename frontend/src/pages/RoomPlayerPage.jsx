@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { API_URL, apiRequest } from '../api.js';
 import { parseYouTubeVideo } from '../utils/youtube.js';
@@ -96,17 +96,16 @@ export function RoomPlayerPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const hostStorageKey = `watch-party.host.${roomCode}`;
+  const participantStorageKey = `watch-party.participant.${roomCode}`;
   const [hostToken, setHostToken] = useState(
     () => location.state?.hostToken || sessionStorage.getItem(hostStorageKey) || '',
   );
+  const [participantToken, setParticipantToken] = useState(
+    () => sessionStorage.getItem(participantStorageKey) || '',
+  );
   const [room, setRoom] = useState(location.state?.room ?? null);
   const [roomError, setRoomError] = useState('');
-  const [needsJoin, setNeedsJoin] = useState(false);
-  const [needsPassword, setNeedsPassword] = useState(false);
-  const [displayName, setDisplayName] = useState('');
   const [role, setRole] = useState('viewer');
-  const [password, setPassword] = useState('');
-  const [isJoining, setIsJoining] = useState(false);
   const [socketStatus, setSocketStatus] = useState('connecting');
   const [participants, setParticipants] = useState([]);
   const [playlist, setPlaylist] = useState([]);
@@ -154,6 +153,10 @@ export function RoomPlayerPage() {
     );
   }, [hostStorageKey, location.state?.hostToken]);
 
+  useEffect(() => {
+    setParticipantToken(sessionStorage.getItem(participantStorageKey) || '');
+  }, [participantStorageKey]);
+
   const addToast = useCallback((message, kind = 'notice') => {
     const id = ++toastSequenceRef.current;
     setToasts((current) => [...current, { id, message, kind }].slice(-4));
@@ -190,40 +193,54 @@ export function RoomPlayerPage() {
       sessionStorage.setItem(hostStorageKey, hostToken);
       setRoom({ ...location.state.room, isHost: true, isJoined: true });
       setRole('host');
-      setDisplayName(location.state.room.hostName ?? '');
       setIsLocked(Boolean(
         location.state.room.isLocked ||
         location.state.room.playbackControl === 'host',
       ));
-      setNeedsJoin(false);
       return () => {
         active = false;
       };
     }
 
-    apiRequest(`/room/${encodeURIComponent(roomCode)}`, {
-      headers: hostToken ? { 'X-Room-Host-Token': hostToken } : {},
-    })
-      .then(({ room: roomDetails }) => {
+    const roomRequest = participantToken
+      ? apiRequest(`/room/${encodeURIComponent(roomCode)}/lobby`, {
+        headers: { 'X-Room-Participant-Token': participantToken },
+      })
+      : apiRequest(`/room/${encodeURIComponent(roomCode)}`, {
+        headers: hostToken ? { 'X-Room-Host-Token': hostToken } : {},
+      }).then((result) => ({ ...result, participants: null, playbackState: null }));
+    roomRequest
+      .then(({ room: roomDetails, participants: lobbyParticipants, playbackState }) => {
         if (!active) return;
+        if (!roomDetails.isJoined) {
+          navigate(`/roomPreview/${encodeURIComponent(roomCode)}`, { replace: true });
+          return;
+        }
         setRoom(roomDetails);
         setRole(roomDetails.isHost ? 'host' : 'viewer');
+        if (Array.isArray(lobbyParticipants)) {
+          setParticipants(lobbyParticipants.map((participant) => ({
+            ...participant,
+            status: 'connected',
+          })));
+        }
+        if (playbackState) {
+          playbackRef.current = playbackState;
+          setPlaylist(Array.isArray(playbackState.playlist) ? playbackState.playlist : []);
+          setCurrentVideoId(playbackState.videoId ?? '');
+          setIsPlaying(Boolean(playbackState.isPlaying));
+        }
         if (roomDetails.isJoined) {
-          setDisplayName(roomDetails.displayName ?? '');
-          setNeedsJoin(false);
           setIsLocked(Boolean(
             roomDetails.isLocked ||
             roomDetails.playbackControl === 'host',
           ));
-        } else {
-          setNeedsJoin(true);
         }
       })
       .catch((error) => {
         if (!active) return;
-        if (error.message === 'Enter the room password to continue.') {
-          setNeedsPassword(true);
-          setNeedsJoin(true);
+        if ([401, 403, 404, 409].includes(error.status)) {
+          navigate(`/roomPreview/${encodeURIComponent(roomCode)}`, { replace: true });
         } else {
           setRoomError(error.message);
         }
@@ -232,14 +249,14 @@ export function RoomPlayerPage() {
     return () => {
       active = false;
     };
-  }, [hostStorageKey, hostToken, location.state, roomCode]);
+  }, [hostStorageKey, hostToken, location.state, navigate, participantToken, roomCode]);
 
   useEffect(() => {
     if (!room || !isJoined) return undefined;
     const socket = io(API_URL, {
       autoConnect: false,
       withCredentials: true,
-      auth: { roomCode, hostToken },
+      auth: { roomCode, hostToken, participantToken },
       reconnection: true,
     });
     socketRef.current = socket;
@@ -332,7 +349,7 @@ export function RoomPlayerPage() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [addToast, hostToken, isJoined, room?.name, roomCode]);
+  }, [addToast, hostToken, isJoined, participantToken, room?.name, roomCode]);
 
   useEffect(() => {
     if (!room || !isJoined) return undefined;
@@ -500,36 +517,6 @@ export function RoomPlayerPage() {
     if (progressTimerRef.current) window.clearInterval(progressTimerRef.current);
   }, []);
 
-  async function submitJoin(event) {
-    event.preventDefault();
-    setRoomError('');
-    setIsJoining(true);
-    try {
-      const result = await apiRequest(`/room/${encodeURIComponent(roomCode)}/join`, {
-        method: 'POST',
-        headers: hostToken ? { 'X-Room-Host-Token': hostToken } : {},
-        body: JSON.stringify({
-          displayName,
-          ...(needsPassword ? { password } : {}),
-        }),
-      });
-      setRoom(result.room);
-      setRole(result.room.isHost ? 'host' : 'viewer');
-      setDisplayName(result.room.displayName ?? displayName.trim());
-      setIsLocked(Boolean(
-        result.room.isLocked ||
-        result.room.playbackControl === 'host',
-      ));
-      setNeedsJoin(false);
-      setNeedsPassword(false);
-      setPassword('');
-    } catch (error) {
-      setRoomError(error.message);
-    } finally {
-      setIsJoining(false);
-    }
-  }
-
   function addVideo(event) {
     event.preventDefault();
     const video = parseYouTubeVideo(videoUrl);
@@ -646,7 +633,7 @@ export function RoomPlayerPage() {
 
   async function copyInviteLink() {
     setShareMessage('');
-    const inviteLink = `${window.location.origin}/room/${encodeURIComponent(roomCode)}`;
+    const inviteLink = `${window.location.origin}/roomPreview/${encodeURIComponent(roomCode)}`;
     try {
       if (!navigator.clipboard?.writeText) {
         throw new Error('Clipboard access is unavailable in this browser.');
@@ -689,48 +676,11 @@ export function RoomPlayerPage() {
     );
   }
 
-  if (needsJoin || !isJoined) {
-    return (
-      <main className="watch-room-gate">
-        <form className="watch-room-password-card" onSubmit={submitJoin}>
-          <p className="watch-room-eyebrow">{needsPassword ? 'Private watch room' : 'You’re invited'}</p>
-          <h1>{room?.name ?? 'Join this watch room'}</h1>
-          <label htmlFor="watch-room-display-name">Your display name</label>
-          <input
-            autoComplete="nickname"
-            className="room-text-input"
-            id="watch-room-display-name"
-            maxLength={50}
-            onChange={(event) => setDisplayName(event.target.value)}
-            required
-            value={displayName}
-          />
-          {needsPassword && (
-            <>
-              <label htmlFor="watch-room-password">Room password</label>
-              <input
-                autoComplete="current-password"
-                className="room-text-input"
-                id="watch-room-password"
-                onChange={(event) => setPassword(event.target.value)}
-                required
-                type="password"
-                value={password}
-              />
-            </>
-          )}
-          {roomError && <p className="watch-room-error" role="alert">{roomError}</p>}
-          <button className="watch-room-primary-button" disabled={isJoining} type="submit">
-            {isJoining ? 'Joining…' : 'Join room'}
-          </button>
-          <Link className="watch-room-back-link" to="/">Back to Watch Party</Link>
-        </form>
-      </main>
-    );
-  }
-
   if (!room) {
     return <main className="watch-room-status">Loading watch room…</main>;
+  }
+  if (!isJoined) {
+    return <Navigate replace to={`/roomPreview/${encodeURIComponent(roomCode)}`} />;
   }
 
   return (

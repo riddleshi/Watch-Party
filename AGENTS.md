@@ -50,21 +50,30 @@ ask the project owner before replacing the stack.
 
 1. **Partial:** authentication dashboard exists; profile editing, avatar cropping,
    password changes, and session management are not implemented.
-2. **Partial:** public/private room creation, password hashes, source choice, and
-   share URLs exist. Room join password verification is available.
+2. **In progress:** public/private room creation, password hashes, source choice,
+   and share URLs exist. The backend now supports safe room previews, password
+   checking, participant tokens, active-member tracking, and an authorized
+   lobby response. The frontend join page, password prompt, lobby, and room
+   error states are implemented.
 3. **Initial real-time slice implemented:** custom YouTube controls,
    host-authorized playlist and lock controls, synchronized play/pause/seek,
    drift correction above 1.5 seconds, manual re-sync, live participant list,
    join/leave notifications, connection status, and invite-link copying.
-   Participant presence and joined timestamps are in server memory and clear
-   on API restart. Multiple API instances need a shared Socket.IO adapter.
+   Participant presence is tracked in server memory and mirrored in the
+   `room_participants` table; active presence clears when the API restarts.
+   Multiple API instances need a shared Socket.IO adapter.
 4. **Partial:** YouTube links can be added and embedded in the player. Other
    video sources, source preview, and broader embed diagnostics are not
    implemented.
 
-### Module 2 — out of current scope
+### Module 2 — in progress
 
-Watch history/re-hosting, join flow/lobby, chat/reactions, scheduled parties.
+Join-by-link, private room admission, participant tokens, and authorized lobby
+data are implemented. The frontend uses `/roomPreview/:roomCode`, `/joinRoom`,
+and `/lobby/:roomCode`; database-backed behavior still needs local manual testing.
+
+Watch history/re-hosting, chat/reactions, and scheduled parties remain out of
+scope.
 
 ### Module 3 — out of current scope
 
@@ -124,21 +133,35 @@ API base URL is `http://localhost:8080` in development:
 | `POST` | `/login` | JSON body `{ "email", "password" }`; starts an authenticated session. |
 | `POST` | `/logout` | Destroys the current session and clears its cookie. |
 | `GET` | `/profile` | Returns the signed-in user; returns `401` if unauthenticated. |
-| `GET` | `/room/:roomCode` | Returns public room details; private rooms require a password. |
-| `POST` | `/room/:roomCode/join` | Checks a private room password, saves a guest identity in the session, and returns safe room details. |
+| `GET` | `/room/:roomCode/preview` | Returns public room details or only private-room access details and participant count; never returns video or participant names. |
+| `GET` | `/room/:roomCode/lobby` | Requires `X-Room-Participant-Token` or the host token; returns room playback state and active participants only after authorization. |
+| `GET` | `/room/:roomCode` | Returns safe public room details before joining; private rooms require a valid host or joined session. |
+| `POST` | `/room/:roomCode/join` | Validates display name, private password, admission lock, capacity, and name uniqueness; returns a participant token. |
+| `PATCH` | `/room/:roomCode/admission-lock` | Lets the host block or allow new participants using `X-Room-Host-Token`. |
 
-`POST /createRoom` also returns a one-time `hostToken`; the frontend keeps this
+Frontend routes are `/roomPreview/:roomCode` for invite previews,
+`/joinRoom` for invite-code entry or the private-room password prompt, and
+`/lobby/:roomCode` for authorized lobby details. Existing room-player screens
+remain at `/room/:roomCode`.
+
+`POST /createRoom` returns a one-time `hostToken`; the frontend keeps this
 separate credential in session storage and sends it only to the API/Socket.IO
-server. The database stores its bcrypt hash. Invite links contain only the room
-code. Guests join with `{ "displayName", "password?" }`.
+server. The database stores its bcrypt hash and creates the host's first
+participant record in the same transaction. Invite links contain only the room
+code. Guests join with `{ "displayName", "password?" }`; the API returns a
+random participant token, stores only its bcrypt hash, and accepts it as
+`X-Room-Participant-Token` for lobby access. The frontend token-storage wiring
+keeps it in session storage scoped to the room code.
 
 The room player is at `/room/:roomCode`. Socket.IO authorizes hosts with the
-host token and guests with their server-side room session. Events include
+host token and guests with either their participant token or the existing
+server-side room session. Events include
 `room:joined`, `participants:update`, `participant:event`, `playback:update`,
 `playback:command`, `playlist:change`, and `room:controls`. Playback and
-playlist state is stored in the room row; live participant records remain in
-server memory. Disconnected participants are retained for 30 seconds to allow
-reconnection.
+playlist state is stored in the room row; live participant state is kept in
+server memory and mirrored to `room_participants` for active-count checks and
+authorized lobby responses. Disconnected participants are retained for 30
+seconds to allow reconnection.
 
 Viewers compare their position with the latest server playback timestamp and
 seek when drift exceeds 1.5 seconds. **Jump to host** requests an immediate
@@ -157,7 +180,9 @@ the API's CORS allowlist.
    `DB_NAME`, `DB_PASSWORD`, `DB_PORT`, and a randomly generated
    `SESSION_SECRET` (at least 32 characters). Never commit `.env` files or real
    credentials.
-3. At the repository root run `npm install`, then `npm run db:populate`.
+3. At the repository root run `npm install`, then `npm run db:populate`. The
+   idempotent database script creates `room_participants`, adds the room
+   admission-lock column, and records hosts for existing rooms.
 4. Run both apps with `npm run dev`. Frontend uses port 5173; API uses 8080.
 5. `npm run build` builds the Vite frontend and checks backend JavaScript syntax;
    `npm test` runs backend validation/realtime tests and frontend YouTube URL parsing tests.

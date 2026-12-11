@@ -6,8 +6,10 @@ const port = Number(process.env.PORT || 8080);
 async function start() {
   const app = require('./app');
   const pool = require('./db/pool');
+  const db = require('./db/queries');
   const { installRoomRealtime } = require('./realtime/roomRealtime');
   await pool.query('SELECT 1');
+  await db.resetActiveRoomParticipants();
   const server = http.createServer(app);
   const io = new Server(server, {
     cors: {

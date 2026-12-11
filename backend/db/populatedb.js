@@ -28,13 +28,49 @@ CREATE TABLE IF NOT EXISTS rooms (
   source_url TEXT,
   host_name VARCHAR(255) NOT NULL,
   is_locked BOOLEAN NOT NULL DEFAULT FALSE,
+  join_locked BOOLEAN NOT NULL DEFAULT FALSE,
   playback_state JSONB NOT NULL DEFAULT '{"videoId":null,"position":0,"isPlaying":false,"updatedAt":0,"playlist":[]}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS source_url TEXT;
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS host_token_hash VARCHAR(255);
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS join_locked BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS playback_state JSONB NOT NULL DEFAULT '{"videoId":null,"position":0,"isPlaying":false,"updatedAt":0,"playlist":[]}'::jsonb;
+
+CREATE TABLE IF NOT EXISTS room_participants (
+  participant_id UUID PRIMARY KEY,
+  room_code VARCHAR(10) NOT NULL REFERENCES rooms(room_code) ON DELETE CASCADE,
+  display_name VARCHAR(255) NOT NULL,
+  normalized_name VARCHAR(255) NOT NULL,
+  role VARCHAR(10) NOT NULL CHECK (role IN ('host', 'guest')),
+  token_hash VARCHAR(255),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS room_participants_active_name_uq
+  ON room_participants (room_code, normalized_name)
+  WHERE is_active = TRUE;
+
+INSERT INTO room_participants (
+  participant_id, room_code, display_name, normalized_name, role, token_hash, is_active
+)
+SELECT
+  md5(random()::text || room.room_code || clock_timestamp()::text)::uuid,
+  room.room_code,
+  room.host_name,
+  lower(trim(room.host_name)),
+  'host',
+  room.host_token_hash,
+  TRUE
+FROM rooms AS room
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM room_participants AS participant
+  WHERE participant.room_code = room.room_code
+    AND participant.role = 'host'
+);
 `;
 
 async function main() {
