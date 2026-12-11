@@ -83,6 +83,10 @@ test('real-time rooms authorize participants and synchronize playback and presen
   ioServer.engine.use(sessionMiddleware);
   installRoomRealtime(ioServer, {
     getRoomByCode: async (code) => (code === roomCode ? room : null),
+    getRoomParticipantById: async () => null,
+    getRoomHostParticipantId: async () => undefined,
+    activateRoomParticipant: async () => ({ status: 'active' }),
+    setRoomParticipantActive: async () => {},
     updateRoomPlaybackState: async (_code, state) => {
       room.playback_state = state;
     },

@@ -74,8 +74,9 @@ Requirements: Node.js 20.19+ and PostgreSQL.
    cd ..
    ```
 
-   The script reads `.env` from the repository root, creates the `player` and
-   `rooms` tables, and adds missing room columns; it does not add sample users.
+   The script reads `.env` from the repository root, creates the `player`,
+   `rooms`, and `room_participants` tables, adds missing room columns, and
+   records hosts for existing rooms; it does not add sample users.
 4. From the repository root, start the frontend and API:
 
    ```sh
@@ -102,6 +103,17 @@ control-lock changes are broadcast through Socket.IO and playback/playlist
 state is stored in PostgreSQL. Viewers see a sync indicator and are
 automatically re-synced when drift exceeds 1.5 seconds; **Jump to host** requests
 an immediate re-sync. Only YouTube videos are playable.
+
+The backend also exposes safe room previews at
+`GET /room/:roomCode/preview`, join requests at
+`POST /room/:roomCode/join`, and token-protected lobby data at
+`GET /room/:roomCode/lobby`. Public previews include room details; private
+previews include only access details and the active participant count. Room
+video details and participant names are returned only after joining. New guest
+tokens are bcrypt-hashed in PostgreSQL. The home-page **Join a Watch Party**
+button opens `/joinRoom` to accept a room code or invite link. Shared links open
+`/roomPreview/:roomCode`; guests continue to `/joinRoom` for a private-room
+password prompt or directly to `/lobby/:roomCode` after a successful join.
 
 The creator receives a separate random host credential. Its bcrypt hash is
 stored in the database; the credential itself stays in the creator's browser

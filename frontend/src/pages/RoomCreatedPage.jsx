@@ -13,7 +13,7 @@ export function RoomCreatedPage() {
     return <Navigate replace to="/create-room" />;
   }
 
-  const shareLink = `${window.location.origin}/room/${encodeURIComponent(roomCode)}`;
+  const shareLink = `${window.location.origin}/roomPreview/${encodeURIComponent(roomCode)}`;
   const sourceLabel = source.sourceType === 'link' ? 'Paste a link' : 'Share from my laptop';
 
   async function copyShareLink() {
