@@ -63,7 +63,9 @@ ask the project owner before replacing the stack.
    `room_participants` table; active presence clears when the API restarts.
    Multiple API instances need a shared Socket.IO adapter. The room sidebar
    also has real-time chat: the latest 100 messages are held in memory and sent
-   to new and reconnecting room participants.
+   to new and reconnecting room participants. Bathroom-break requests require
+   approval from every other connected participant; active breaks are in-memory
+   and can be ended by the requester.
 4. **Partial:** YouTube links can be added and embedded in the player. Other
    video sources, source preview, and broader embed diagnostics are not
    implemented.
@@ -170,7 +172,10 @@ host token and guests with either their participant token or the existing
 server-side room session. Events include
 `room:joined`, `participants:update`, `participant:event`, `playback:update`,
 `playback:command`, `playlist:change`, `room:controls`, `chat:send`,
-`chat:message`, and `chat:error`. Send `{ "text": "..." }` with `chat:send`;
+`chat:message`, `chat:error`, `bathroom:request`, `bathroom:vote`, and
+`bathroom:end-break`. A bathroom break begins only after all other connected
+participants approve; only the requester can end an active break.
+Send `{ "text": "..." }` with `chat:send`;
 the server assigns sender identity from the authenticated socket and broadcasts
 an ID, display name, role, text, and timestamp. Messages must contain 1–500
 trimmed characters; each connection is limited to five messages per five

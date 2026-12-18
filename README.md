@@ -103,6 +103,10 @@ control-lock changes are broadcast through Socket.IO and playback/playlist
 state is stored in PostgreSQL. Viewers see a sync indicator and are
 automatically re-synced when drift exceeds 1.5 seconds; **Jump to host** requests
 an immediate re-sync. Only YouTube videos are playable.
+Participants can request a bathroom break; every other connected participant
+must approve it. Once approved, everyone sees a blurred break card, and only the
+requester can end the break. Break requests and active breaks are held in API
+memory and reset when the room empties or the API restarts.
 Room chat is available to every authorized participant. Messages are limited to
 500 characters and five messages per connection per five seconds. The latest
 100 messages are shared with new and reconnecting participants, held in API
