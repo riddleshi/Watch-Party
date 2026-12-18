@@ -6,6 +6,7 @@ const {
   fetchYouTubeVideoTitle,
   parseYouTubeVideoId,
 } = require('../utils/youtube');
+const tmdb = require('../utils/tmdb');
 
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{5,10}$/;
 const PARTICIPANT_TOKEN_PATTERN = /^([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/i;
@@ -118,12 +119,43 @@ function roomResponse(room, { isHost = false, join = null } = {}) {
 function joinFailure(res, status) {
   const errors = {
     not_found: [404, 'This watch room could not be found.'],
+    ended: [410, 'This room has ended.'],
     locked: [403, 'This watch room is not accepting new participants.'],
     full: [409, 'This watch room is full.'],
     name_taken: [409, 'That display name is already in use in this room.'],
   };
   const [httpStatus, message] = errors[status];
   return res.status(httpStatus).json({ message });
+}
+
+function roomMemoryResponse(memory) {
+  const hasMovie = memory.movieId !== null && memory.movieId !== undefined;
+  return {
+    roomCode: memory.roomCode,
+    roomName: memory.roomName,
+    members: Array.isArray(memory.memberNames) ? memory.memberNames : [],
+    endedAt: memory.endedAt,
+    movie: hasMovie
+      ? {
+        id: memory.movieId,
+        title: memory.movieTitle,
+        year: memory.movieYear,
+        posterPath: memory.posterPath,
+      }
+      : null,
+  };
+}
+
+async function isRoomMemoryMember(req, roomCode, room) {
+  if (await isHostRoom(req, room)) return true;
+
+  const parsedToken = parseParticipantToken(req.get('x-room-participant-token'));
+  if (!parsedToken) return false;
+  const participant = await db.getRoomParticipantById(roomCode, parsedToken.participantId);
+  return Boolean(
+    participant?.role === 'guest' &&
+    await bcrypt.compare(parsedToken.secret, participant.token_hash ?? ''),
+  );
 }
 
 async function createRoom(req, res, next) {
@@ -197,6 +229,7 @@ async function getRoomPreview(req, res, next) {
         visibility: room.visibility,
         maxParticipants: room.max_participants,
         isAdmissionLocked: Boolean(room.join_locked),
+        isEnded: Boolean(room.ended_at),
         participantCount,
       }
       : {
@@ -207,6 +240,7 @@ async function getRoomPreview(req, res, next) {
         maxParticipants: room.max_participants,
         sourceType: room.source_type,
         isAdmissionLocked: Boolean(room.join_locked),
+        isEnded: Boolean(room.ended_at),
         participantCount,
       };
     return res.status(200).json({ room: preview });
@@ -222,6 +256,7 @@ async function getRoom(req, res, next) {
   try {
     const room = await db.getRoomByCode(roomCode);
     if (!room) return res.status(404).json({ message: 'This watch room could not be found.' });
+    if (room.ended_at) return joinFailure(res, 'ended');
     const isHost = await isHostRoom(req, room);
     const join = getRoomJoin(req, roomCode);
     if (room.visibility === 'private' && !isHost && !join) {
@@ -253,6 +288,7 @@ async function joinRoom(req, res, next) {
   try {
     const room = await db.getRoomByCode(roomCode);
     if (!room) return res.status(404).json({ message: 'This watch room could not be found.' });
+    if (room.ended_at) return joinFailure(res, 'ended');
     if (await isHostRoom(req, room)) {
       return res.status(200).json({ room: roomResponse(room, { isHost: true }) });
     }
@@ -332,6 +368,7 @@ async function getRoomLobby(req, res, next) {
   try {
     const room = await db.getRoomByCode(roomCode);
     if (!room) return res.status(404).json({ message: 'This watch room could not be found.' });
+    if (room.ended_at) return joinFailure(res, 'ended');
 
     const hostAuthorized = await isHostRoom(req, room);
     let participant = null;
@@ -400,6 +437,121 @@ async function getRoomLobby(req, res, next) {
   }
 }
 
+async function terminateRoom(req, res, next) {
+  const roomCode = normalizeRoomCode(req.params.roomCode);
+  if (!roomCode) return res.status(404).json({ message: 'This watch room could not be found.' });
+
+  try {
+    const room = await db.getRoomByCode(roomCode);
+    if (!room) return res.status(404).json({ message: 'This watch room could not be found.' });
+    if (!(await isHostRoom(req, room))) {
+      return res.status(403).json({ message: 'Only the host can end this room.' });
+    }
+
+    const result = await db.endRoom(roomCode);
+    if (result.status === 'not_found') {
+      return res.status(404).json({ message: 'This watch room could not be found.' });
+    }
+    if (result.status === 'ended') {
+      const io = req.app.get('io');
+      io.to(roomCode).emit('room:ended', {
+        roomCode,
+        redirectTo: `/memory-wall?room=${encodeURIComponent(roomCode)}`,
+      });
+      io.in(roomCode).disconnectSockets(true);
+    }
+
+    return res.status(200).json({
+      roomCode,
+      endedAt: result.room.ended_at,
+      alreadyEnded: result.status === 'already_ended',
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function getMemories(_req, res, next) {
+  try {
+    const memories = await db.getPublicMemories();
+    return res.status(200).json({
+      memories: memories.map(roomMemoryResponse),
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function getRoomMemory(req, res, next) {
+  const roomCode = normalizeRoomCode(req.params.roomCode);
+  if (!roomCode) return res.status(404).json({ message: 'This room memory could not be found.' });
+
+  try {
+    const room = await db.getRoomByCode(roomCode);
+    if (!room) return res.status(404).json({ message: 'This room memory could not be found.' });
+    const canEdit = await isRoomMemoryMember(req, roomCode, room);
+    if (room.visibility === 'private' && !canEdit) {
+      return res.status(403).json({ message: 'You do not have access to this room memory.' });
+    }
+
+    const memory = await db.getRoomMemory(roomCode);
+    if (!memory) return res.status(404).json({ message: 'This room memory could not be found.' });
+    return res.status(200).json({
+      memory: roomMemoryResponse(memory),
+      canEdit,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+function handleTmdbError(error, res, next) {
+  if (error instanceof tmdb.TmdbError) {
+    return res.status(error.status).json({ message: error.message });
+  }
+  return next(error);
+}
+
+async function movieSearch(req, res, next) {
+  const query = typeof req.query?.query === 'string' ? req.query.query.trim() : '';
+  if (!query || query.length > 100) {
+    return res.status(400).json({ message: 'Enter a movie search term of 1 to 100 characters.' });
+  }
+
+  try {
+    const movies = await tmdb.searchMovies(query);
+    return res.status(200).json({ movies });
+  } catch (error) {
+    return handleTmdbError(error, res, next);
+  }
+}
+
+async function setRoomMemoryMovie(req, res, next) {
+  const roomCode = normalizeRoomCode(req.params.roomCode);
+  if (!roomCode) return res.status(404).json({ message: 'This room memory could not be found.' });
+  const movieId = req.body?.movieId;
+  if (!Number.isSafeInteger(movieId) || movieId <= 0) {
+    return res.status(400).json({ message: 'Choose a valid movie from the search results.' });
+  }
+
+  try {
+    const room = await db.getRoomByCode(roomCode);
+    if (!room) return res.status(404).json({ message: 'This room memory could not be found.' });
+    if (!(await isRoomMemoryMember(req, roomCode, room))) {
+      return res.status(403).json({ message: 'Only a room member can choose its movie.' });
+    }
+
+    const memory = await db.getRoomMemory(roomCode);
+    if (!memory) return res.status(404).json({ message: 'This room memory could not be found.' });
+    const movie = await tmdb.getMovieById(movieId);
+    const updated = await db.setRoomMemoryMovie(roomCode, movie);
+    if (!updated) return res.status(404).json({ message: 'This room memory could not be found.' });
+    return res.status(200).json({ movie });
+  } catch (error) {
+    return handleTmdbError(error, res, next);
+  }
+}
+
 async function setAdmissionLock(req, res, next) {
   const roomCode = normalizeRoomCode(req.params.roomCode);
   if (!roomCode) return res.status(404).json({ message: 'This watch room could not be found.' });
@@ -410,6 +562,7 @@ async function setAdmissionLock(req, res, next) {
   try {
     const room = await db.getRoomByCode(roomCode);
     if (!room) return res.status(404).json({ message: 'This watch room could not be found.' });
+    if (room.ended_at) return joinFailure(res, 'ended');
     if (!(await isHostRoom(req, room))) {
       return res.status(403).json({ message: 'Only the host can change room access.' });
     }
@@ -424,8 +577,11 @@ module.exports = {
   createRoom,
   getRoom,
   getRoomLobby,
+  getMemories,
+  getRoomMemory,
   getRoomPreview,
   getRoomJoin,
+  movieSearch,
   isHostRoom,
   isValidDisplayName,
   isValidRoomInput,
@@ -434,4 +590,6 @@ module.exports = {
   parseParticipantToken,
   roomResponse,
   setAdmissionLock,
+  setRoomMemoryMovie,
+  terminateRoom,
 };

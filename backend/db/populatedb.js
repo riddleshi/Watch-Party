@@ -37,6 +37,7 @@ ALTER TABLE rooms ADD COLUMN IF NOT EXISTS source_url TEXT;
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS host_token_hash VARCHAR(255);
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS join_locked BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS playback_state JSONB NOT NULL DEFAULT '{"videoId":null,"position":0,"isPlaying":false,"updatedAt":0,"playlist":[]}'::jsonb;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS room_participants (
   participant_id UUID PRIMARY KEY,
@@ -71,6 +72,21 @@ WHERE NOT EXISTS (
   WHERE participant.room_code = room.room_code
     AND participant.role = 'host'
 );
+
+CREATE TABLE IF NOT EXISTS room_memories (
+  room_code VARCHAR(10) PRIMARY KEY REFERENCES rooms(room_code) ON DELETE CASCADE,
+  room_name VARCHAR(100) NOT NULL,
+  visibility VARCHAR(10) NOT NULL CHECK (visibility IN ('public', 'private')),
+  member_names JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ended_at TIMESTAMPTZ NOT NULL,
+  movie_id BIGINT,
+  movie_title TEXT,
+  movie_year VARCHAR(4),
+  poster_path TEXT
+);
+
+CREATE INDEX IF NOT EXISTS room_memories_ended_at_idx
+  ON room_memories (ended_at DESC);
 `;
 
 async function main() {

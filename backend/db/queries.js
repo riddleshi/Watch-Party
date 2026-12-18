@@ -107,10 +107,120 @@ async function createRoom({
 async function getRoomByCode(roomCode) {
   const { rows } = await pool.query(
     `SELECT room_code, name, description, visibility, password_hash, host_token_hash, max_participants,
-            playback_control, source_type, source_url, host_name, is_locked, join_locked, playback_state
+            playback_control, source_type, source_url, host_name, is_locked, join_locked, playback_state,
+            ended_at
      FROM rooms
      WHERE room_code = $1`,
     [roomCode],
+  );
+  return rows[0];
+}
+
+async function endRoom(roomCode) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: roomRows } = await client.query(
+      `SELECT room_code, name, visibility, ended_at
+       FROM rooms
+       WHERE room_code = $1
+       FOR UPDATE`,
+      [roomCode],
+    );
+    const room = roomRows[0];
+    if (!room) {
+      await client.query('ROLLBACK');
+      return { status: 'not_found' };
+    }
+    if (room.ended_at) {
+      await client.query('COMMIT');
+      return { status: 'already_ended', room };
+    }
+
+    const { rows: memberRows } = await client.query(
+      `SELECT COALESCE(
+         jsonb_agg(
+           display_name
+           ORDER BY CASE WHEN role = 'host' THEN 0 ELSE 1 END, joined_at
+         ),
+         '[]'::jsonb
+       ) AS member_names
+       FROM room_participants
+       WHERE room_code = $1`,
+      [roomCode],
+    );
+    const { rows: endedRows } = await client.query(
+      `UPDATE rooms
+       SET ended_at = NOW()
+       WHERE room_code = $1
+       RETURNING ended_at`,
+      [roomCode],
+    );
+    await client.query(
+      `UPDATE room_participants
+       SET is_active = FALSE
+       WHERE room_code = $1 AND is_active = TRUE`,
+      [roomCode],
+    );
+    await client.query(
+      `INSERT INTO room_memories (
+         room_code, room_name, visibility, member_names, ended_at
+       )
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        roomCode,
+        room.name,
+        room.visibility,
+        JSON.stringify(memberRows[0].member_names),
+        endedRows[0].ended_at,
+      ],
+    );
+    await client.query('COMMIT');
+    return {
+      status: 'ended',
+      room: { ...room, ended_at: endedRows[0].ended_at },
+    };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function getPublicMemories() {
+  const { rows } = await pool.query(
+    `SELECT room_code AS "roomCode", room_name AS "roomName",
+            member_names AS "memberNames", ended_at AS "endedAt",
+            movie_id::text AS "movieId", movie_title AS "movieTitle",
+            movie_year AS "movieYear", poster_path AS "posterPath"
+     FROM room_memories
+     WHERE visibility = 'public'
+     ORDER BY ended_at DESC`,
+  );
+  return rows;
+}
+
+async function getRoomMemory(roomCode) {
+  const { rows } = await pool.query(
+    `SELECT room_code AS "roomCode", room_name AS "roomName",
+            member_names AS "memberNames", ended_at AS "endedAt",
+            movie_id::text AS "movieId", movie_title AS "movieTitle",
+            movie_year AS "movieYear", poster_path AS "posterPath"
+     FROM room_memories
+     WHERE room_code = $1`,
+    [roomCode],
+  );
+  return rows[0];
+}
+
+async function setRoomMemoryMovie(roomCode, movie) {
+  const { rows } = await pool.query(
+    `UPDATE room_memories
+     SET movie_id = $2, movie_title = $3, movie_year = $4, poster_path = $5
+     WHERE room_code = $1
+     RETURNING room_code`,
+    [roomCode, movie.id, movie.title, movie.year, movie.posterPath],
   );
   return rows[0];
 }
@@ -126,7 +236,7 @@ async function createRoomParticipant({
   try {
     await client.query('BEGIN');
     const { rows: roomRows } = await client.query(
-      `SELECT max_participants, join_locked
+      `SELECT max_participants, join_locked, ended_at
        FROM rooms
        WHERE room_code = $1
        FOR UPDATE`,
@@ -136,6 +246,10 @@ async function createRoomParticipant({
     if (!room) {
       await client.query('ROLLBACK');
       return { status: 'not_found' };
+    }
+    if (room.ended_at) {
+      await client.query('ROLLBACK');
+      return { status: 'ended' };
     }
     if (room.join_locked) {
       await client.query('ROLLBACK');
@@ -189,7 +303,7 @@ async function activateRoomParticipant(roomCode, participantId) {
   try {
     await client.query('BEGIN');
     const { rows: roomRows } = await client.query(
-      `SELECT max_participants, join_locked
+      `SELECT max_participants, join_locked, ended_at
        FROM rooms
        WHERE room_code = $1
        FOR UPDATE`,
@@ -199,6 +313,10 @@ async function activateRoomParticipant(roomCode, participantId) {
     if (!room) {
       await client.query('ROLLBACK');
       return { status: 'not_found' };
+    }
+    if (room.ended_at) {
+      await client.query('ROLLBACK');
+      return { status: 'ended' };
     }
 
     const { rows: participantRows } = await client.query(
@@ -343,9 +461,13 @@ module.exports = {
   createRoom,
   createRoomParticipant,
   deleteRoomParticipant,
+  endRoom,
   getRoomByCode,
   getRoomHostParticipantId,
+  getPublicMemories,
+  getRoomMemory,
   getRoomParticipantById,
+  setRoomMemoryMovie,
   getRoomParticipants,
   getPlayerById,
   getUser,

@@ -17,6 +17,7 @@ async function start() {
       credentials: true,
     },
   });
+  app.set('io', io);
   io.engine.use(app.locals.sessionMiddleware);
   installRoomRealtime(io);
 

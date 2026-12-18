@@ -8,6 +8,7 @@ const {
   getRoomLobby,
   getRoomPreview,
   joinRoom,
+  terminateRoom,
 } = require('../controllers/roomController');
 
 const publicRoom = {
@@ -119,6 +120,7 @@ test('private room preview returns only its access details and participant count
     visibility: 'private',
     maxParticipants: 4,
     isAdmissionLocked: false,
+    isEnded: false,
     participantCount: 1,
   });
   assert.equal(JSON.stringify(res.body).includes('secret-hash'), false);
@@ -180,6 +182,25 @@ test('wrong private-room passwords return 401 without creating a participant', a
   }));
 
   assert.equal(res.statusCode, 401);
+  assert.equal(participantCreated, false);
+});
+
+test('join rejects ended rooms before creating a participant', async (t) => {
+  let participantCreated = false;
+  stubDatabase(t, {
+    getRoomByCode: async () => ({ ...publicRoom, ended_at: new Date() }),
+    createRoomParticipant: async () => {
+      participantCreated = true;
+      return { status: 'created' };
+    },
+  });
+
+  const res = await callHandler(joinRoom, makeRequest({
+    body: { displayName: 'Guest' },
+  }));
+
+  assert.equal(res.statusCode, 410);
+  assert.match(res.body.message, /room has ended/i);
   assert.equal(participantCreated, false);
 });
 
@@ -263,6 +284,119 @@ test('lobby rejects missing or invalid participant tokens', async (t) => {
   assert.equal(Object.hasOwn(res.body, 'playbackState'), false);
 });
 
+test('ended rooms reject player and lobby requests', async (t) => {
+  const endedRoom = { ...publicRoom, ended_at: new Date() };
+  stubDatabase(t, {
+    getRoomByCode: async () => endedRoom,
+  });
+
+  const player = await callHandler(getRoom, makeRequest());
+  const lobby = await callHandler(getRoomLobby, makeRequest());
+
+  assert.equal(player.statusCode, 410);
+  assert.equal(lobby.statusCode, 410);
+  assert.match(player.body.message, /room has ended/i);
+  assert.match(lobby.body.message, /room has ended/i);
+});
+
+test('only the host can terminate a room and connected clients receive a redirect event', async (t) => {
+  const hostToken = 'host-secret';
+  const room = {
+    ...publicRoom,
+    host_token_hash: await bcrypt.hash(hostToken, 4),
+  };
+  let endCount = 0;
+  const emitted = [];
+  const disconnected = [];
+  const io = {
+    to(roomCode) {
+      return {
+        emit(eventName, payload) {
+          emitted.push({ roomCode, eventName, payload });
+        },
+      };
+    },
+    in(roomCode) {
+      return {
+        disconnectSockets(close) {
+          disconnected.push({ roomCode, close });
+        },
+      };
+    },
+  };
+  stubDatabase(t, {
+    getRoomByCode: async () => room,
+    endRoom: async () => {
+      endCount += 1;
+      return { status: 'ended', room: { ...room, ended_at: new Date() } };
+    },
+  });
+  const request = makeRequest({
+    headers: { 'x-room-host-token': hostToken },
+  });
+  request.app = { get: () => io };
+
+  const nonHost = await callHandler(terminateRoom, makeRequest());
+  const host = await callHandler(terminateRoom, request);
+
+  assert.equal(nonHost.statusCode, 403);
+  assert.equal(endCount, 1);
+  assert.equal(host.statusCode, 200);
+  assert.equal(host.body.alreadyEnded, false);
+  assert.deepEqual(emitted, [{
+    roomCode: publicRoom.room_code,
+    eventName: 'room:ended',
+    payload: {
+      roomCode: publicRoom.room_code,
+      redirectTo: `/memory-wall?room=${publicRoom.room_code}`,
+    },
+  }]);
+  assert.deepEqual(disconnected, [{ roomCode: publicRoom.room_code, close: true }]);
+});
+
+test('ending an already ended room twice is harmless and only notifies once', async (t) => {
+  const hostToken = 'host-secret';
+  const room = {
+    ...publicRoom,
+    host_token_hash: await bcrypt.hash(hostToken, 4),
+  };
+  const endedAt = new Date();
+  let endCount = 0;
+  let eventCount = 0;
+  const io = {
+    to() {
+      return { emit: () => { eventCount += 1; } };
+    },
+    in() {
+      return { disconnectSockets() {} };
+    },
+  };
+  stubDatabase(t, {
+    getRoomByCode: async () => room,
+    endRoom: async () => {
+      endCount += 1;
+      return endCount === 1
+        ? { status: 'ended', room: { ...room, ended_at: endedAt } }
+        : { status: 'already_ended', room: { ...room, ended_at: endedAt } };
+    },
+  });
+  const request = makeRequest({
+    headers: { 'x-room-host-token': hostToken },
+  });
+  request.app = { get: () => io };
+
+  const first = await callHandler(terminateRoom, request);
+  const second = await callHandler(terminateRoom, request);
+
+  assert.equal(first.statusCode, 200);
+  assert.equal(first.body.alreadyEnded, false);
+  assert.equal(second.statusCode, 200);
+  assert.equal(second.body.alreadyEnded, true);
+  assert.equal(second.body.endedAt, endedAt);
+  assert.equal(endCount, 2);
+  assert.equal(eventCount, 1);
+});
+
 test('room creation inserts the host participant in the room transaction', async (t) => {
   const calls = [];
   const originalConnect = pool.connect;
@@ -296,4 +430,56 @@ test('room creation inserts the host participant in the room transaction', async
   assert.match(calls[1], /INSERT INTO rooms/);
   assert.match(calls[2], /INSERT INTO room_participants/);
   assert.equal(calls[3], 'COMMIT');
+});
+
+test('ending a room stores its memory and deactivates members in one transaction', async (t) => {
+  const calls = [];
+  const endedAt = new Date('2026-12-18T00:00:00Z');
+  const originalConnect = pool.connect;
+  pool.connect = async () => ({
+    async query(sql, values) {
+      const statement = sql.trim();
+      calls.push({ statement, values });
+      if (statement.startsWith('SELECT room_code, name, visibility')) {
+        return {
+          rows: [{
+            room_code: publicRoom.room_code,
+            name: publicRoom.name,
+            visibility: publicRoom.visibility,
+            ended_at: null,
+          }],
+        };
+      }
+      if (statement.startsWith('SELECT COALESCE')) {
+        return { rows: [{ member_names: ['Host', 'Guest'] }] };
+      }
+      if (statement.startsWith('UPDATE rooms')) {
+        return { rows: [{ ended_at: endedAt }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  });
+  t.after(() => {
+    pool.connect = originalConnect;
+  });
+
+  const result = await db.endRoom(publicRoom.room_code);
+
+  assert.equal(result.status, 'ended');
+  assert.equal(result.room.ended_at, endedAt);
+  assert.equal(calls[0].statement, 'BEGIN');
+  assert.match(calls[1].statement, /FOR UPDATE/);
+  assert.match(calls[2].statement, /jsonb_agg/);
+  assert.match(calls[3].statement, /UPDATE rooms/);
+  assert.match(calls[4].statement, /UPDATE room_participants/);
+  assert.match(calls[5].statement, /INSERT INTO room_memories/);
+  assert.deepEqual(calls[5].values, [
+    publicRoom.room_code,
+    publicRoom.name,
+    publicRoom.visibility,
+    JSON.stringify(['Host', 'Guest']),
+    endedAt,
+  ]);
+  assert.equal(calls[6].statement, 'COMMIT');
 });

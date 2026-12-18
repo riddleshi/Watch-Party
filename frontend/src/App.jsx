@@ -7,6 +7,7 @@ import { RoomSettingsPage } from './pages/RoomSettingsPage.jsx';
 import { RoomSourcePage } from './pages/RoomSourcePage.jsx';
 import { RoomCreatedPage } from './pages/RoomCreatedPage.jsx';
 import { RoomPlayerPage } from './pages/RoomPlayerPage.jsx';
+import { MemoryWallPage } from './pages/MemoryWallPage.jsx';
 import {
   JoinRoomPage,
   RoomLobbyPage,
@@ -165,6 +166,7 @@ export default function App() {
       <Route element={<JoinRoomPage />} path="/joinRoom" />
       <Route element={<RoomLobbyPage />} path="/lobby/:roomCode" />
       <Route element={<RoomPlayerPage />} path="/room/:roomCode" />
+      <Route element={<MemoryWallPage />} path="/memory-wall" />
       <Route element={<Navigate replace to="/" />} path="*" />
     </Routes>
   );
