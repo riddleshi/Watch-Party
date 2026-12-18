@@ -177,6 +177,39 @@ test('wrong private-room passwords return 401 without creating a participant', a
     },
   });
 
+  test('a valid friend invite joins a private room without exposing its password', async (t) => {
+    const inviteToken = 'a'.repeat(43);
+    let createdParticipant;
+    stubDatabase(t, {
+      getRoomByCode: async () => ({
+        ...publicRoom,
+        visibility: 'private',
+        password_hash: await bcrypt.hash('private-password', 4),
+      }),
+      hasValidFriendRoomInvite: async (_tokenHash, playerId, roomCode) => (
+        playerId === 8 && roomCode === publicRoom.room_code
+      ),
+      createRoomParticipant: async (participant) => {
+        createdParticipant = participant;
+        return { status: 'created' };
+      },
+      deleteRoomParticipant: async () => {},
+    });
+    const req = makeRequest({
+      body: { displayName: 'Friend', inviteToken },
+    });
+    req.isAuthenticated = () => true;
+    req.user = { id: 8 };
+    req.session.save = (callback) => callback(null);
+
+    const res = await callHandler(joinRoom, req);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(createdParticipant.playerId, 8);
+    assert.equal(createdParticipant.inviteTokenHash.length, 64);
+    assert.notEqual(createdParticipant.inviteTokenHash, inviteToken);
+  });
+
   const res = await callHandler(joinRoom, makeRequest({
     body: { displayName: 'Guest', password: 'wrong-password' },
   }));
@@ -308,7 +341,6 @@ test('only the host can terminate a room and connected clients receive a redirec
   let endCount = 0;
   const emitted = [];
   const disconnected = [];
-  let savedMemorySnapshot = 'not-called';
   const io = {
     to(roomCode) {
       return {
@@ -327,15 +359,13 @@ test('only the host can terminate a room and connected clients receive a redirec
   };
   stubDatabase(t, {
     getRoomByCode: async () => room,
-    endRoom: async (_roomCode, memorySnapshot) => {
+    endRoom: async () => {
       endCount += 1;
-      savedMemorySnapshot = memorySnapshot;
       return { status: 'ended', room: { ...room, ended_at: new Date() } };
     },
   });
   const request = makeRequest({
     headers: { 'x-room-host-token': hostToken },
-    body: { addToMemory: false },
   });
   request.app = { get: () => io };
 
@@ -346,139 +376,15 @@ test('only the host can terminate a room and connected clients receive a redirec
   assert.equal(endCount, 1);
   assert.equal(host.statusCode, 200);
   assert.equal(host.body.alreadyEnded, false);
-  assert.equal(savedMemorySnapshot, null);
-  assert.equal(host.body.memoryAdded, false);
-  assert.equal(host.body.redirectTo, '/memory-wall');
   assert.deepEqual(emitted, [{
     roomCode: publicRoom.room_code,
     eventName: 'room:ended',
     payload: {
       roomCode: publicRoom.room_code,
-      redirectTo: '/memory-wall',
+      redirectTo: `/memory-wall?room=${publicRoom.room_code}`,
     },
   }]);
   assert.deepEqual(disconnected, [{ roomCode: publicRoom.room_code, close: true }]);
-});
-
-test('host can end the room while saving every added YouTube video', async (t) => {
-  const hostToken = 'host-secret';
-  const room = {
-    ...publicRoom,
-    host_token_hash: await bcrypt.hash(hostToken, 4),
-    playback_state: {
-      ...publicRoom.playback_state,
-      videoHistory: [
-        { videoId: 'dQw4w9WgXcQ', title: 'YouTube video dQw4w9WgXcQ' },
-        { videoId: 'aqz-KE-bpKQ', title: 'Second video' },
-      ],
-      playlist: [
-        { videoId: 'dQw4w9WgXcQ', title: 'YouTube video dQw4w9WgXcQ' },
-      ],
-    },
-  };
-  const originalFetch = global.fetch;
-  global.fetch = async (url) => {
-    const requestUrl = new URL(url);
-    assert.equal(requestUrl.pathname, '/oembed');
-    const videoId = new URL(requestUrl.searchParams.get('url')).searchParams.get('v');
-    return {
-      ok: true,
-      json: async () => ({ title: `Title ${videoId}` }),
-    };
-  };
-  t.after(() => {
-    global.fetch = originalFetch;
-  });
-
-  let savedMemorySnapshot;
-  let emittedPayload;
-  stubDatabase(t, {
-    getRoomByCode: async () => room,
-    endRoom: async (_roomCode, memorySnapshot) => {
-      savedMemorySnapshot = memorySnapshot;
-      return { status: 'ended', room: { ...room, ended_at: new Date() } };
-    },
-  });
-  const io = {
-    to() {
-      return { emit: (_eventName, payload) => { emittedPayload = payload; } };
-    },
-    in() {
-      return { disconnectSockets() {} };
-    },
-  };
-  const request = makeRequest({
-    headers: { 'x-room-host-token': hostToken },
-    body: { addToMemory: true, mediaType: 'youtube' },
-  });
-  request.app = { get: () => io };
-
-  const result = await callHandler(terminateRoom, request);
-
-  assert.equal(result.statusCode, 200);
-  assert.equal(result.body.memoryAdded, true);
-  assert.equal(result.body.redirectTo, `/memory-wall?room=${publicRoom.room_code}`);
-  assert.deepEqual(savedMemorySnapshot, {
-    mediaType: 'youtube',
-    youtubeVideoId: 'dQw4w9WgXcQ',
-    youtubeVideoTitle: 'Title dQw4w9WgXcQ',
-    youtubeVideos: [
-      { videoId: 'dQw4w9WgXcQ', title: 'Title dQw4w9WgXcQ' },
-      { videoId: 'aqz-KE-bpKQ', title: 'Title aqz-KE-bpKQ' },
-    ],
-    movieId: null,
-    movieTitle: null,
-    movieYear: null,
-    posterPath: null,
-  });
-  assert.deepEqual(emittedPayload, {
-    roomCode: publicRoom.room_code,
-    redirectTo: `/memory-wall?room=${publicRoom.room_code}`,
-  });
-});
-
-test('host can save a movie title without a TMDB result while ending the room', async (t) => {
-  const hostToken = 'host-secret';
-  const room = {
-    ...publicRoom,
-    host_token_hash: await bcrypt.hash(hostToken, 4),
-  };
-  let savedMemorySnapshot;
-  stubDatabase(t, {
-    getRoomByCode: async () => room,
-    endRoom: async (_roomCode, memorySnapshot) => {
-      savedMemorySnapshot = memorySnapshot;
-      return { status: 'ended', room: { ...room, ended_at: new Date() } };
-    },
-  });
-  const request = makeRequest({
-    headers: { 'x-room-host-token': hostToken },
-    body: {
-      addToMemory: true,
-      mediaType: 'movie',
-      movieTitle: 'A title not in TMDB',
-    },
-  });
-  request.app = {
-    get: () => ({
-      to: () => ({ emit() {} }),
-      in: () => ({ disconnectSockets() {} }),
-    }),
-  };
-
-  const result = await callHandler(terminateRoom, request);
-
-  assert.equal(result.statusCode, 200);
-  assert.deepEqual(savedMemorySnapshot, {
-    mediaType: 'movie',
-    movieId: null,
-    movieTitle: 'A title not in TMDB',
-    movieYear: null,
-    posterPath: null,
-    youtubeVideos: [],
-    youtubeVideoId: null,
-    youtubeVideoTitle: null,
-  });
 });
 
 test('ending an already ended room twice is harmless and only notifies once', async (t) => {
@@ -500,7 +406,6 @@ test('ending an already ended room twice is harmless and only notifies once', as
   };
   stubDatabase(t, {
     getRoomByCode: async () => room,
-    getRoomMemory: async () => null,
     endRoom: async () => {
       endCount += 1;
       return endCount === 1
@@ -510,7 +415,6 @@ test('ending an already ended room twice is harmless and only notifies once', as
   });
   const request = makeRequest({
     headers: { 'x-room-host-token': hostToken },
-    body: { addToMemory: false },
   });
   request.app = { get: () => io };
 
@@ -522,8 +426,6 @@ test('ending an already ended room twice is harmless and only notifies once', as
   assert.equal(second.statusCode, 200);
   assert.equal(second.body.alreadyEnded, true);
   assert.equal(second.body.endedAt, endedAt);
-  assert.equal(second.body.memoryAdded, false);
-  assert.equal(second.body.redirectTo, '/memory-wall');
   assert.equal(endCount, 2);
   assert.equal(eventCount, 1);
 });
@@ -563,7 +465,7 @@ test('room creation inserts the host participant in the room transaction', async
   assert.equal(calls[3], 'COMMIT');
 });
 
-test('ending a room saves the chosen memory and deactivates members in one transaction', async (t) => {
+test('ending a room stores its memory and deactivates members in one transaction', async (t) => {
   const calls = [];
   const endedAt = new Date('2026-12-18T00:00:00Z');
   const originalConnect = pool.connect;
@@ -577,83 +479,20 @@ test('ending a room saves the chosen memory and deactivates members in one trans
             room_code: publicRoom.room_code,
             name: publicRoom.name,
             visibility: publicRoom.visibility,
+            source_url: publicRoom.sourceUrl,
+            created_at: new Date('2026-12-17T23:00:00Z'),
             ended_at: null,
           }],
         };
-      }
-      if (statement.startsWith('UPDATE rooms')) {
-        return { rows: [{ ended_at: endedAt }] };
       }
       if (statement.startsWith('SELECT COALESCE')) {
         return { rows: [{ member_names: ['Host', 'Guest'] }] };
       }
-      return { rows: [] };
-    },
-    release() {},
-  });
-  t.after(() => {
-    pool.connect = originalConnect;
-  });
-
-  const result = await db.endRoom(publicRoom.room_code, {
-    mediaType: 'youtube',
-    movieId: null,
-    movieTitle: null,
-    movieYear: null,
-    posterPath: null,
-    youtubeVideos: [
-      { videoId: 'dQw4w9WgXcQ', title: 'Video title' },
-    ],
-    youtubeVideoId: 'dQw4w9WgXcQ',
-    youtubeVideoTitle: 'Video title',
-  });
-
-  assert.equal(result.status, 'ended');
-  assert.equal(result.room.ended_at, endedAt);
-  assert.equal(calls[0].statement, 'BEGIN');
-  assert.match(calls[1].statement, /FOR UPDATE/);
-  assert.match(calls[2].statement, /UPDATE rooms/);
-  assert.match(calls[3].statement, /UPDATE room_participants/);
-  assert.match(calls[4].statement, /jsonb_agg/);
-  assert.match(calls[5].statement, /INSERT INTO room_memories/);
-  assert.deepEqual(calls[5].values, [
-    publicRoom.room_code,
-    publicRoom.name,
-    publicRoom.visibility,
-    JSON.stringify(['Host', 'Guest']),
-    endedAt,
-    null,
-    null,
-    null,
-    null,
-    'youtube',
-    'dQw4w9WgXcQ',
-    'Video title',
-    JSON.stringify([{ videoId: 'dQw4w9WgXcQ', title: 'Video title' }]),
-  ]);
-  assert.equal(calls[6].statement, 'COMMIT');
-});
-
-test('ending a room without adding a memory skips the memory insert', async (t) => {
-  const calls = [];
-  const endedAt = new Date('2026-12-18T00:00:00Z');
-  const originalConnect = pool.connect;
-  pool.connect = async () => ({
-    async query(sql) {
-      const statement = sql.trim();
-      calls.push(statement);
-      if (statement.startsWith('SELECT room_code, name, visibility')) {
-        return {
-          rows: [{
-            room_code: publicRoom.room_code,
-            name: publicRoom.name,
-            visibility: publicRoom.visibility,
-            ended_at: null,
-          }],
-        };
-      }
       if (statement.startsWith('UPDATE rooms')) {
         return { rows: [{ ended_at: endedAt }] };
+      }
+      if (statement.startsWith('SELECT player_id, display_name')) {
+        return { rows: [] };
       }
       return { rows: [] };
     },
@@ -666,8 +505,20 @@ test('ending a room without adding a memory skips the memory insert', async (t) 
   const result = await db.endRoom(publicRoom.room_code);
 
   assert.equal(result.status, 'ended');
-  assert.equal(calls[0], 'BEGIN');
-  assert.ok(calls.some((statement) => statement.startsWith('UPDATE room_participants')));
-  assert.ok(!calls.some((statement) => statement.startsWith('INSERT INTO room_memories')));
-  assert.equal(calls.at(-1), 'COMMIT');
+  assert.equal(result.room.ended_at, endedAt);
+  assert.equal(calls[0].statement, 'BEGIN');
+  assert.match(calls[1].statement, /FOR UPDATE/);
+  assert.match(calls[2].statement, /jsonb_agg/);
+  assert.match(calls[3].statement, /UPDATE rooms/);
+  assert.match(calls[4].statement, /UPDATE room_participants/);
+  assert.match(calls[5].statement, /INSERT INTO room_memories/);
+  assert.deepEqual(calls[5].values, [
+    publicRoom.room_code,
+    publicRoom.name,
+    publicRoom.visibility,
+    JSON.stringify(['Host', 'Guest']),
+    endedAt,
+  ]);
+  assert.match(calls[6].statement, /SELECT player_id/);
+  assert.equal(calls[7].statement, 'COMMIT');
 });

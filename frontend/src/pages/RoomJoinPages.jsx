@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Link,
   Navigate,
+  useLocation,
   useNavigate,
   useParams,
   useSearchParams,
@@ -106,12 +107,13 @@ function participantTokenKey(roomCode) {
   return `watch-party.participant.${roomCode}`;
 }
 
-async function requestRoomJoin(roomCode, displayName, password) {
+async function requestRoomJoin(roomCode, displayName, password, inviteToken) {
   const result = await apiRequest(`/room/${encodeURIComponent(roomCode)}/join`, {
     method: 'POST',
     body: JSON.stringify({
       displayName,
       ...(password === undefined ? {} : { password }),
+      ...(inviteToken ? { inviteToken } : {}),
     }),
   });
   if (typeof result.participantToken !== 'string' || !result.participantToken) {
@@ -122,10 +124,12 @@ async function requestRoomJoin(roomCode, displayName, password) {
 }
 
 function JoinRoomPage() {
+  const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const roomCodeParam = searchParams.get('roomCode');
   const roomCode = roomCodeParam ? parseRoomCode(roomCodeParam) : null;
+  const inviteToken = searchParams.get('invite') || '';
   const [invite, setInvite] = useState('');
   const [inviteError, setInviteError] = useState('');
   const [preview, setPreview] = useState(null);
@@ -195,9 +199,13 @@ function JoinRoomPage() {
     setFormError('');
     setIsJoining(true);
     try {
-      await requestRoomJoin(roomCode, displayName.trim(), password);
+      await requestRoomJoin(roomCode, displayName.trim(), password, inviteToken);
       navigate(`/lobby/${encodeURIComponent(roomCode)}`);
     } catch (error) {
+      if (error.status === 401 && inviteToken && /sign in/i.test(error.message)) {
+        navigate(`/login?next=${encodeURIComponent(`${location.pathname}${location.search}`)}`, { replace: true });
+        return;
+      }
       const errorKind = classifyRoomError(error);
       if (errorKind) {
         setPreviewError(error);
@@ -249,8 +257,10 @@ function JoinRoomPage() {
       <section aria-labelledby="private-join-title" className="room-settings-card">
         <div className="room-settings-heading">
           <p className="room-eyebrow">Private room</p>
-          <h1 id="private-join-title">Enter the room password</h1>
-          <p>Add your name and the password shared by the host.</p>
+          <h1 id="private-join-title">{inviteToken ? 'Join your friend’s room' : 'Enter the room password'}</h1>
+          <p>{inviteToken
+            ? 'This private invite skips the room password. Sign in with the invited account, then add your display name.'
+            : 'Add your name and the password shared by the host.'}</p>
         </div>
         <form noValidate onSubmit={submitPrivateJoin}>
           <div className="room-field">
@@ -265,20 +275,22 @@ function JoinRoomPage() {
               value={displayName}
             />
           </div>
-          <div className="room-field">
-            <label htmlFor="private-room-password">Room password</label>
-            <input
-              autoComplete="current-password"
-              className="room-text-input"
-              id="private-room-password"
-              maxLength={72}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-              type="password"
-              value={password}
-            />
-            {formError && <p className="room-field-error" role="alert">{formError}</p>}
-          </div>
+          {!inviteToken && (
+            <div className="room-field">
+              <label htmlFor="private-room-password">Room password</label>
+              <input
+                autoComplete="current-password"
+                className="room-text-input"
+                id="private-room-password"
+                maxLength={72}
+                onChange={(event) => setPassword(event.target.value)}
+                required
+                type="password"
+                value={password}
+              />
+            </div>
+          )}
+          {formError && <p className="room-field-error" role="alert">{formError}</p>}
           <div className="room-form-actions">
             <Link className="room-cancel-link" to={`/roomPreview/${encodeURIComponent(roomCode)}`}>
               Back
