@@ -87,6 +87,10 @@ app.get('/health', async (_req, res, next) => {
 app.use('/', authRouter);
 app.use('/', roomRouter);
 
+app.use((_req, res) => {
+  res.status(404).json({ message: 'API endpoint not found.' });
+});
+
 app.use((error, _req, res, _next) => {
   console.error('Unhandled API error:', error);
   res.status(500).json({ message: 'An unexpected server error occurred.' });

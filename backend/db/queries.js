@@ -116,7 +116,7 @@ async function getRoomByCode(roomCode) {
   return rows[0];
 }
 
-async function endRoom(roomCode) {
+async function endRoom(roomCode, memorySnapshot = null) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -137,18 +137,6 @@ async function endRoom(roomCode) {
       return { status: 'already_ended', room };
     }
 
-    const { rows: memberRows } = await client.query(
-      `SELECT COALESCE(
-         jsonb_agg(
-           display_name
-           ORDER BY CASE WHEN role = 'host' THEN 0 ELSE 1 END, joined_at
-         ),
-         '[]'::jsonb
-       ) AS member_names
-       FROM room_participants
-       WHERE room_code = $1`,
-      [roomCode],
-    );
     const { rows: endedRows } = await client.query(
       `UPDATE rooms
        SET ended_at = NOW()
@@ -162,19 +150,43 @@ async function endRoom(roomCode) {
        WHERE room_code = $1 AND is_active = TRUE`,
       [roomCode],
     );
-    await client.query(
-      `INSERT INTO room_memories (
-         room_code, room_name, visibility, member_names, ended_at
-       )
-       VALUES ($1, $2, $3, $4, $5)`,
-      [
-        roomCode,
-        room.name,
-        room.visibility,
-        JSON.stringify(memberRows[0].member_names),
-        endedRows[0].ended_at,
-      ],
-    );
+    if (memorySnapshot) {
+      const { rows: memberRows } = await client.query(
+        `SELECT COALESCE(
+           jsonb_agg(
+             display_name
+             ORDER BY CASE WHEN role = 'host' THEN 0 ELSE 1 END, joined_at
+           ),
+           '[]'::jsonb
+         ) AS member_names
+         FROM room_participants
+         WHERE room_code = $1`,
+        [roomCode],
+      );
+      await client.query(
+        `INSERT INTO room_memories (
+           room_code, room_name, visibility, member_names, ended_at, movie_id,
+           movie_title, movie_year, poster_path, media_type, youtube_video_id,
+           youtube_video_title, youtube_videos
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          roomCode,
+          room.name,
+          room.visibility,
+          JSON.stringify(memberRows[0].member_names),
+          endedRows[0].ended_at,
+          memorySnapshot.movieId,
+          memorySnapshot.movieTitle,
+          memorySnapshot.movieYear,
+          memorySnapshot.posterPath,
+          memorySnapshot.mediaType,
+          memorySnapshot.youtubeVideoId,
+          memorySnapshot.youtubeVideoTitle,
+          JSON.stringify(memorySnapshot.youtubeVideos ?? []),
+        ],
+      );
+    }
     await client.query('COMMIT');
     return {
       status: 'ended',
@@ -193,7 +205,10 @@ async function getPublicMemories() {
     `SELECT room_code AS "roomCode", room_name AS "roomName",
             member_names AS "memberNames", ended_at AS "endedAt",
             movie_id::text AS "movieId", movie_title AS "movieTitle",
-            movie_year AS "movieYear", poster_path AS "posterPath"
+            movie_year AS "movieYear", poster_path AS "posterPath",
+            media_type AS "mediaType", youtube_video_id AS "youtubeVideoId",
+            youtube_video_title AS "youtubeVideoTitle",
+            youtube_videos AS "youtubeVideos"
      FROM room_memories
      WHERE visibility = 'public'
      ORDER BY ended_at DESC`,
@@ -206,7 +221,10 @@ async function getRoomMemory(roomCode) {
     `SELECT room_code AS "roomCode", room_name AS "roomName",
             member_names AS "memberNames", ended_at AS "endedAt",
             movie_id::text AS "movieId", movie_title AS "movieTitle",
-            movie_year AS "movieYear", poster_path AS "posterPath"
+            movie_year AS "movieYear", poster_path AS "posterPath",
+            media_type AS "mediaType", youtube_video_id AS "youtubeVideoId",
+            youtube_video_title AS "youtubeVideoTitle",
+            youtube_videos AS "youtubeVideos"
      FROM room_memories
      WHERE room_code = $1`,
     [roomCode],
@@ -214,13 +232,62 @@ async function getRoomMemory(roomCode) {
   return rows[0];
 }
 
+async function getRoomMemoryComments(roomCode) {
+  const { rows } = await pool.query(
+    `SELECT id::text AS id, author_name AS "authorName",
+            comment_text AS comment, created_at AS "createdAt"
+     FROM room_memory_comments
+     WHERE room_code = $1
+     ORDER BY created_at, id`,
+    [roomCode],
+  );
+  return rows;
+}
+
+async function addRoomMemoryComment(roomCode, authorName, comment) {
+  const { rows } = await pool.query(
+    `INSERT INTO room_memory_comments (room_code, author_name, comment_text)
+     VALUES ($1, $2, $3)
+     RETURNING id::text AS id, author_name AS "authorName",
+               comment_text AS comment, created_at AS "createdAt"`,
+    [roomCode, authorName, comment],
+  );
+  return rows[0];
+}
+
 async function setRoomMemoryMovie(roomCode, movie) {
   const { rows } = await pool.query(
     `UPDATE room_memories
-     SET movie_id = $2, movie_title = $3, movie_year = $4, poster_path = $5
+     SET media_type = 'movie', movie_id = $2, movie_title = $3,
+         movie_year = $4, poster_path = $5, youtube_video_title = NULL
      WHERE room_code = $1
      RETURNING room_code`,
     [roomCode, movie.id, movie.title, movie.year, movie.posterPath],
+  );
+  return rows[0];
+}
+
+async function setRoomMemoryMediaType(
+  roomCode,
+  mediaType,
+  youtubeVideoId = null,
+  youtubeVideoTitle = null,
+) {
+  const { rows } = await pool.query(
+    `UPDATE room_memories
+     SET media_type = $2,
+         movie_id = CASE WHEN $2 = 'youtube' THEN NULL ELSE movie_id END,
+         movie_title = CASE WHEN $2 = 'youtube' THEN NULL ELSE movie_title END,
+         movie_year = CASE WHEN $2 = 'youtube' THEN NULL ELSE movie_year END,
+         poster_path = CASE WHEN $2 = 'youtube' THEN NULL ELSE poster_path END,
+         youtube_video_id = CASE
+           WHEN $2 = 'youtube' THEN COALESCE(youtube_video_id, $3)
+           ELSE youtube_video_id
+         END,
+         youtube_video_title = CASE WHEN $2 = 'youtube' THEN $4 ELSE NULL END
+     WHERE room_code = $1
+     RETURNING room_code`,
+    [roomCode, mediaType, youtubeVideoId, youtubeVideoTitle],
   );
   return rows[0];
 }
@@ -466,8 +533,11 @@ module.exports = {
   getRoomHostParticipantId,
   getPublicMemories,
   getRoomMemory,
+  getRoomMemoryComments,
   getRoomParticipantById,
+  addRoomMemoryComment,
   setRoomMemoryMovie,
+  setRoomMemoryMediaType,
   getRoomParticipants,
   getPlayerById,
   getUser,
