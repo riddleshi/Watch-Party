@@ -7,10 +7,8 @@ async function start() {
   const app = require('./app');
   const pool = require('./db/pool');
   const db = require('./db/queries');
-  const { ensureRoomMemoryComments } = require('./db/populatedb');
   const { installRoomRealtime } = require('./realtime/roomRealtime');
   await pool.query('SELECT 1');
-  await ensureRoomMemoryComments(pool);
   await db.resetActiveRoomParticipants();
   const server = http.createServer(app);
   const io = new Server(server, {

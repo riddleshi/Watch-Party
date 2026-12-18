@@ -1,6 +1,7 @@
 const express = require('express');
 const passport = require('passport');
 const authController = require('../controllers/authController');
+const socialController = require('../controllers/socialController');
 
 const router = express.Router();
 
@@ -41,5 +42,12 @@ router.post('/sessions/revoke-others', authController.requireAuthentication, asy
     return next(error);
   }
 });
+router.get('/users/search', socialController.searchUsers);
+router.get('/friends', socialController.getFriends);
+router.post('/friends/request', socialController.sendFriendRequest);
+router.post('/friends/request/:requestId/:action', socialController.respondFriendRequest);
+router.post('/friends/:friendId/room-invite', socialController.inviteFriend);
+router.get('/history', socialController.getHistory);
+router.get('/history/:roomCode', socialController.getHistoryItem);
 
 module.exports = router;

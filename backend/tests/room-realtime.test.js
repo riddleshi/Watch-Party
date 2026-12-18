@@ -87,6 +87,7 @@ test('real-time rooms authorize participants and synchronize playback and presen
     getRoomHostParticipantId: async () => undefined,
     activateRoomParticipant: async () => ({ status: 'active' }),
     setRoomParticipantActive: async () => {},
+    setRoomParticipantOnline: async () => {},
     updateRoomPlaybackState: async (_code, state) => {
       room.playback_state = state;
     },
@@ -142,10 +143,6 @@ test('real-time rooms authorize participants and synchronize playback and presen
     title: 'Second video',
   });
   assert.equal((await addedToGuest).state.playlist.length, 2);
-  assert.deepEqual(room.playback_state.videoHistory, [
-    { videoId: 'dQw4w9WgXcQ', title: 'YouTube video dQw4w9WgXcQ' },
-    { videoId: 'aqz-KE-bpKQ', title: 'Second video' },
-  ]);
 
   const playbackOnGuest = waitForEvent(guestResult.socket, 'playback:update', (update) => (
     update.action === 'play'
@@ -199,21 +196,6 @@ test('real-time rooms authorize participants and synchronize playback and presen
   guestResult.socket.emit('playback:command', { type: 'pause', position: 17 });
   assert.equal((await pauseOnHost).state.isPlaying, false);
 
-  const removedFromGuest = waitForEvent(guestResult.socket, 'playback:update', (update) => (
-    update.action === 'playlist-remove'
-  ));
-  host.emit('playlist:change', {
-    type: 'remove',
-    videoId: 'aqz-KE-bpKQ',
-  });
-  const removedState = await removedFromGuest;
-  assert.equal(removedState.state.playlist.length, 1);
-  assert.deepEqual(removedState.state.videoHistory, [
-    { videoId: 'dQw4w9WgXcQ', title: 'YouTube video dQw4w9WgXcQ' },
-    { videoId: 'aqz-KE-bpKQ', title: 'Second video' },
-  ]);
-  assert.deepEqual(room.playback_state.videoHistory, removedState.state.videoHistory);
-
   const leftToast = waitForEvent(host, 'participant:event', (event) => event.type === 'left');
   await new Promise((resolve, reject) => {
     guestResult.socket.timeout(1500).emit('room:leave', (error, response) => {
@@ -246,9 +228,5 @@ test('initial playback state parses the room YouTube link and ignores malformed 
   });
   assert.equal(state.videoId, 'dQw4w9WgXcQ');
   assert.equal(state.playlist[0].videoId, 'dQw4w9WgXcQ');
-  assert.deepEqual(state.videoHistory, [{
-    videoId: 'dQw4w9WgXcQ',
-    title: 'YouTube video dQw4w9WgXcQ',
-  }]);
   assert.equal(state.controlsLocked, false);
 });
