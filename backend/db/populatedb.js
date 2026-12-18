@@ -1,19 +1,6 @@
 const { Client } = require('pg');
 require('dotenv').config({ path: require('node:path').join(__dirname, '..', '..', '.env') });
 
-const ROOM_MEMORY_COMMENTS_SQL = `
-CREATE TABLE IF NOT EXISTS room_memory_comments (
-  id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-  room_code VARCHAR(10) NOT NULL REFERENCES room_memories(room_code) ON DELETE CASCADE,
-  author_name VARCHAR(50) NOT NULL,
-  comment_text TEXT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS room_memory_comments_room_created_idx
-  ON room_memory_comments (room_code, created_at, id);
-`;
-
 const SQL = `
 CREATE TABLE IF NOT EXISTS player (
   id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
@@ -60,8 +47,12 @@ CREATE TABLE IF NOT EXISTS room_participants (
   role VARCHAR(10) NOT NULL CHECK (role IN ('host', 'guest')),
   token_hash VARCHAR(255),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  is_online BOOLEAN NOT NULL DEFAULT FALSE,
   joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE room_participants ADD COLUMN IF NOT EXISTS player_id INTEGER REFERENCES player(id) ON DELETE SET NULL;
+ALTER TABLE room_participants ADD COLUMN IF NOT EXISTS is_online BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE UNIQUE INDEX IF NOT EXISTS room_participants_active_name_uq
   ON room_participants (room_code, normalized_name)
@@ -95,66 +86,70 @@ CREATE TABLE IF NOT EXISTS room_memories (
   movie_id BIGINT,
   movie_title TEXT,
   movie_year VARCHAR(4),
-  poster_path TEXT,
-  media_type VARCHAR(10),
-  youtube_video_id VARCHAR(11),
-  youtube_video_title TEXT,
-  youtube_videos JSONB NOT NULL DEFAULT '[]'::jsonb
+  poster_path TEXT
 );
-
-ALTER TABLE room_memories ADD COLUMN IF NOT EXISTS media_type VARCHAR(10);
-ALTER TABLE room_memories ADD COLUMN IF NOT EXISTS youtube_video_id VARCHAR(11);
-ALTER TABLE room_memories ADD COLUMN IF NOT EXISTS youtube_video_title TEXT;
-ALTER TABLE room_memories ADD COLUMN IF NOT EXISTS youtube_videos JSONB NOT NULL DEFAULT '[]'::jsonb;
-
-UPDATE room_memories AS memory
-SET youtube_videos = COALESCE(
-  (
-    SELECT jsonb_agg(
-      jsonb_build_object('videoId', history.video_id, 'title', history.title)
-      ORDER BY history.position
-    )
-    FROM (
-      SELECT DISTINCT ON (candidate.video_id)
-        candidate.video_id, candidate.title, candidate.position
-      FROM (
-        SELECT item->>'videoId' AS video_id, item->>'title' AS title, entry.position
-        FROM rooms AS history_room
-        CROSS JOIN LATERAL jsonb_array_elements(
-          COALESCE(history_room.playback_state->'videoHistory', '[]'::jsonb)
-        ) WITH ORDINALITY AS entry(item, position)
-        WHERE history_room.room_code = memory.room_code
-        UNION ALL
-        SELECT item->>'videoId' AS video_id, item->>'title' AS title,
-               entry.position + 1000000000
-        FROM rooms AS playlist_room
-        CROSS JOIN LATERAL jsonb_array_elements(
-          COALESCE(playlist_room.playback_state->'playlist', '[]'::jsonb)
-        ) WITH ORDINALITY AS entry(item, position)
-        WHERE playlist_room.room_code = memory.room_code
-        UNION ALL
-        SELECT memory.youtube_video_id, memory.youtube_video_title, 2000000000
-      ) AS candidate
-      WHERE candidate.video_id ~ '^[A-Za-z0-9_-]{11}$'
-      ORDER BY candidate.video_id, candidate.position
-    ) AS history
-  ),
-  '[]'::jsonb
-)
-FROM rooms AS room
-WHERE memory.room_code = room.room_code
-  AND memory.media_type = 'youtube'
-  AND memory.youtube_videos = '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS room_memories_ended_at_idx
   ON room_memories (ended_at DESC);
 
-${ROOM_MEMORY_COMMENTS_SQL}
-`;
+CREATE TABLE IF NOT EXISTS friend_requests (
+  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  requester_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  recipient_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  status VARCHAR(10) NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'accepted', 'declined')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (requester_id <> recipient_id)
+);
 
-async function ensureRoomMemoryComments(database) {
-  await database.query(ROOM_MEMORY_COMMENTS_SQL);
-}
+CREATE UNIQUE INDEX IF NOT EXISTS friend_requests_pending_pair_uq
+  ON friend_requests (
+    LEAST(requester_id, recipient_id),
+    GREATEST(requester_id, recipient_id)
+  )
+  WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS friendships (
+  player_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  friend_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (player_id, friend_id),
+  CHECK (player_id <> friend_id)
+);
+
+CREATE TABLE IF NOT EXISTS watch_history (
+  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  player_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  room_code VARCHAR(10) NOT NULL REFERENCES rooms(room_code) ON DELETE CASCADE,
+  room_name VARCHAR(100) NOT NULL,
+  video_title TEXT,
+  video_url TEXT,
+  participants JSONB NOT NULL DEFAULT '[]'::jsonb,
+  duration_seconds INTEGER NOT NULL DEFAULT 0,
+  ended_at TIMESTAMPTZ NOT NULL,
+  UNIQUE (player_id, room_code)
+);
+
+CREATE INDEX IF NOT EXISTS watch_history_player_ended_idx
+  ON watch_history (player_id, ended_at DESC);
+
+CREATE TABLE IF NOT EXISTS friend_room_invites (
+  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  room_code VARCHAR(10) NOT NULL REFERENCES rooms(room_code) ON DELETE CASCADE,
+  inviter_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  invitee_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  CHECK (inviter_id <> invitee_id)
+);
+
+CREATE INDEX IF NOT EXISTS friend_room_invites_pending_idx
+  ON friend_room_invites (invitee_id, expires_at)
+  WHERE consumed_at IS NULL;
+`;
 
 async function main() {
   const requiredEnvironmentVariables = [
@@ -191,11 +186,7 @@ async function main() {
   }
 }
 
-if (require.main === module) {
-  main().catch((error) => {
-    console.error('Could not create the player table:', error);
-    process.exitCode = 1;
-  });
-}
-
-module.exports = { ensureRoomMemoryComments };
+main().catch((error) => {
+  console.error('Could not create the player table:', error);
+  process.exitCode = 1;
+});
