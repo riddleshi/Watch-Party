@@ -103,17 +103,27 @@ control-lock changes are broadcast through Socket.IO and playback/playlist
 state is stored in PostgreSQL. Viewers see a sync indicator and are
 automatically re-synced when drift exceeds 1.5 seconds; **Jump to host** requests
 an immediate re-sync. Only YouTube videos are playable.
+The host can select **End room** in the watch-room header and confirm to end
+the room; connected participants are redirected to its memory page.
 
 The backend also exposes safe room previews at
 `GET /room/:roomCode/preview`, join requests at
 `POST /room/:roomCode/join`, and token-protected lobby data at
-`GET /room/:roomCode/lobby`. Public previews include room details; private
+`GET /room/:roomCode/lobby`. Hosts can end a room with
+`POST /room/:roomCode/terminate`; this deactivates participants and stores a
+room-memory snapshot in one transaction. Public memories are listed at
+`GET /memories`; a room's memory is available at `GET /room/:roomCode/memory`,
+with private memories restricted to that room's members. Movie search uses the
+TMDB read access token configured as `TMDB_READ_ACCESS_TOKEN` in the root
+`.env`; keep this token out of source control. Public previews include room details; private
 previews include only access details and the active participant count. Room
 video details and participant names are returned only after joining. New guest
 tokens are bcrypt-hashed in PostgreSQL. The home-page **Join a Watch Party**
 button opens `/joinRoom` to accept a room code or invite link. Shared links open
 `/roomPreview/:roomCode`; guests continue to `/joinRoom` for a private-room
 password prompt or directly to `/lobby/:roomCode` after a successful join.
+The global Memory Wall is at `/memory-wall`; `/memory-wall?room=CODE` highlights
+that room's memory for its members.
 
 The creator receives a separate random host credential. Its bcrypt hash is
 stored in the database; the credential itself stays in the creator's browser

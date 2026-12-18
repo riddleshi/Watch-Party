@@ -1,13 +1,17 @@
 import { useState } from 'react';
-import { Link, Navigate, useLocation } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { apiRequest } from '../api.js';
 
 const steps = ['Room Settings', 'Video Source', 'Share'];
 
 export function RoomCreatedPage() {
   const location = useLocation();
+  const navigate = useNavigate();
   const { settings, source, roomCode, hostToken } = location.state ?? {};
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState('');
+  const [isEndingRoom, setIsEndingRoom] = useState(false);
+  const [endRoomError, setEndRoomError] = useState('');
 
   if (!settings || !source || !roomCode || !hostToken) {
     return <Navigate replace to="/create-room" />;
@@ -27,6 +31,29 @@ export function RoomCreatedPage() {
       setCopied(true);
     } catch (error) {
       setCopyError(error instanceof Error ? error.message : 'Could not copy the share link.');
+    }
+  }
+
+  async function endRoom() {
+    if (isEndingRoom) return;
+    if (!window.confirm(
+      'End this watch party? Everyone will be sent to its memory page, and nobody will be able to rejoin.',
+    )) {
+      return;
+    }
+
+    setIsEndingRoom(true);
+    setEndRoomError('');
+    try {
+      sessionStorage.setItem(`watch-party.host.${roomCode}`, hostToken);
+      await apiRequest(`/room/${encodeURIComponent(roomCode)}/terminate`, {
+        method: 'POST',
+        headers: { 'X-Room-Host-Token': hostToken },
+      });
+      navigate(`/memory-wall?room=${encodeURIComponent(roomCode)}`, { replace: true });
+    } catch (error) {
+      setEndRoomError(error.message || 'Could not end this room.');
+      setIsEndingRoom(false);
     }
   }
 
@@ -151,9 +178,22 @@ export function RoomCreatedPage() {
                 Enter Room
               </Link>
               <p className="room-field-hint">You are entering as the host.</p>
+              <button
+                className="room-home-button room-end-room-button"
+                disabled={isEndingRoom}
+                onClick={endRoom}
+                type="button"
+              >
+                {isEndingRoom ? 'Ending room…' : 'End Room'}
+              </button>
             </div>
             <Link className="room-home-button" to="/">Back to Home</Link>
           </div>
+          {endRoomError && (
+            <p aria-live="assertive" className="room-field-error" role="alert">
+              {endRoomError}
+            </p>
+          )}
         </section>
       </section>
     </main>

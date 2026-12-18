@@ -48,6 +48,10 @@ function RoomFlowError({ kind, message, roomCode }) {
       title: 'This room is full',
       description: 'There are no participant spots available right now.',
     },
+    ended: {
+      title: 'This room has ended',
+      description: 'The host ended this watch party. You can still view its memory.',
+    },
     'not-joined': {
       title: 'Join this room first',
       description: 'Use the room invite and join before opening its lobby.',
@@ -66,10 +70,24 @@ function RoomFlowError({ kind, message, roomCode }) {
         <h1 id="room-flow-error-title">{error.title}</h1>
         <p>{message || error.description}</p>
         <div className="room-form-actions">
-          <Link className="room-cancel-link" to={roomCode ? `/roomPreview/${encodeURIComponent(roomCode)}` : '/joinRoom'}>
-            {kind === 'not-joined' ? 'Join this room' : 'Try another invite'}
-          </Link>
-          <Link className="room-next-button room-button-link" to="/">Back to home</Link>
+          {kind === 'ended' && roomCode ? (
+            <>
+              <Link className="room-cancel-link" to="/">Back to home</Link>
+              <Link
+                className="room-next-button room-button-link"
+                to={`/memory-wall?room=${encodeURIComponent(roomCode)}`}
+              >
+                View room memory
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link className="room-cancel-link" to={roomCode ? `/roomPreview/${encodeURIComponent(roomCode)}` : '/joinRoom'}>
+                {kind === 'not-joined' ? 'Join this room' : 'Try another invite'}
+              </Link>
+              <Link className="room-next-button room-button-link" to="/">Back to home</Link>
+            </>
+          )}
         </div>
       </section>
     </RoomFlowShell>
@@ -78,6 +96,7 @@ function RoomFlowError({ kind, message, roomCode }) {
 
 function classifyRoomError(error) {
   if (error?.status === 404) return 'not-found';
+  if (error?.status === 410) return 'ended';
   if (error?.status === 403) return 'locked';
   if (error?.status === 409 && /full/i.test(error.message)) return 'full';
   return null;
@@ -153,6 +172,7 @@ function JoinRoomPage() {
       />
     );
   }
+  if (preview?.isEnded) return <RoomFlowError kind="ended" roomCode={roomCode} />;
   if (preview?.isAdmissionLocked) {
     return <RoomFlowError kind="locked" roomCode={roomCode} />;
   }
@@ -335,6 +355,7 @@ function RoomPreviewPage() {
     );
   }
   if (!room) return <RoomFlowLoading />;
+  if (room.isEnded) return <RoomFlowError kind="ended" roomCode={roomCode} />;
   if (room.isAdmissionLocked) return <RoomFlowError kind="locked" roomCode={roomCode} />;
   if (room.participantCount >= room.maxParticipants) {
     return <RoomFlowError kind="full" roomCode={roomCode} />;

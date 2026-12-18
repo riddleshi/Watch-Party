@@ -107,6 +107,7 @@ function installRoomRealtime(io, dependencies = {}) {
     try {
       const room = await getRoomByCode(roomCode);
       if (!room) return next(new Error('This watch room could not be found.'));
+      if (room.ended_at) return next(new Error('This room has ended.'));
 
       const session = socket.request.session;
       const hostToken = socket.handshake.auth?.hostToken;

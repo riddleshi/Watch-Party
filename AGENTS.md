@@ -133,6 +133,11 @@ API base URL is `http://localhost:8080` in development:
 | `POST` | `/login` | JSON body `{ "email", "password" }`; starts an authenticated session. |
 | `POST` | `/logout` | Destroys the current session and clears its cookie. |
 | `GET` | `/profile` | Returns the signed-in user; returns `401` if unauthenticated. |
+| `POST` | `/room/:roomCode/terminate` | Requires `X-Room-Host-Token`; ends the room, deactivates participants, and saves a memory snapshot in one transaction. Repeating the request is harmless. |
+| `GET` | `/memories` | Lists public room memories newest first; private memories are not included. |
+| `GET` | `/room/:roomCode/memory` | Returns a room memory; private rooms require the host token or a participant token. |
+| `GET` | `/movieSearch?query=` | Searches TMDB and returns up to five movie results; uses `TMDB_READ_ACCESS_TOKEN` from the root `.env`. |
+| `PATCH` | `/room/:roomCode/memory/movie` | Requires a room member token and `{ "movieId" }`; looks up the movie through TMDB and saves it to the room memory. |
 | `GET` | `/room/:roomCode/preview` | Returns public room details or only private-room access details and participant count; never returns video or participant names. |
 | `GET` | `/room/:roomCode/lobby` | Requires `X-Room-Participant-Token` or the host token; returns room playback state and active participants only after authorization. |
 | `GET` | `/room/:roomCode` | Returns safe public room details before joining; private rooms require a valid host or joined session. |
@@ -141,8 +146,9 @@ API base URL is `http://localhost:8080` in development:
 
 Frontend routes are `/roomPreview/:roomCode` for invite previews,
 `/joinRoom` for invite-code entry or the private-room password prompt, and
-`/lobby/:roomCode` for authorized lobby details. Existing room-player screens
-remain at `/room/:roomCode`.
+`/lobby/:roomCode` for authorized lobby details. `/memory-wall` displays public
+room memories and can highlight a specific room with `?room=CODE`. Existing
+room-player screens remain at `/room/:roomCode`.
 
 `POST /createRoom` returns a one-time `hostToken`; the frontend keeps this
 separate credential in session storage and sends it only to the API/Socket.IO
@@ -162,6 +168,10 @@ playlist state is stored in the room row; live participant state is kept in
 server memory and mirrored to `room_participants` for active-count checks and
 authorized lobby responses. Disconnected participants are retained for 30
 seconds to allow reconnection.
+
+Ended rooms return HTTP 410 from join, lobby, and watch-room requests, and new
+Socket.IO connections are rejected. Termination emits `room:ended` with a
+`redirectTo` path for connected clients and disconnects their sockets.
 
 Viewers compare their position with the latest server playback timestamp and
 seek when drift exceeds 1.5 seconds. **Jump to host** requests an immediate
