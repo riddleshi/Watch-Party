@@ -103,19 +103,35 @@ control-lock changes are broadcast through Socket.IO and playback/playlist
 state is stored in PostgreSQL. Viewers see a sync indicator and are
 automatically re-synced when drift exceeds 1.5 seconds; **Jump to host** requests
 an immediate re-sync. Only YouTube videos are playable.
-The host can select **End room** in the watch-room header and confirm to end
-the room; connected participants are redirected to its memory page.
+The host can select **End room** from the room-created page or watch-room
+header. The host can choose whether to add a memory before ending: a YouTube
+memory lists every distinct video ever added to the room, including videos
+removed from the active playlist, with titles when available. Movies can be
+selected from TMDB or saved as a title without a poster. Choosing not to add a
+memory ends the room without creating a memory record. Connected participants
+are redirected after the room-end transaction succeeds.
+Run `npm run db:populate` to apply the idempotent memory-list migration. It can
+backfill videos still present in existing rooms' saved playlists; videos
+removed before history tracking was added cannot be recovered.
 
 The backend also exposes safe room previews at
 `GET /room/:roomCode/preview`, join requests at
 `POST /room/:roomCode/join`, and token-protected lobby data at
 `GET /room/:roomCode/lobby`. Hosts can end a room with
-`POST /room/:roomCode/terminate`; this deactivates participants and stores a
-room-memory snapshot in one transaction. Public memories are listed at
+`POST /room/:roomCode/terminate`; this deactivates participants and, if the
+host opted in, stores the selected room-memory snapshot in the same transaction.
+Public memories are listed at
 `GET /memories`; a room's memory is available at `GET /room/:roomCode/memory`,
-with private memories restricted to that room's members. Movie search uses the
-TMDB read access token configured as `TMDB_READ_ACCESS_TOKEN` in the root
-`.env`; keep this token out of source control. Public previews include room details; private
+with private memories restricted to that room's members. Only the host can add
+or update a room memory; the Memory Wall displays saved memories without
+post-end editing controls. Every memory has a public comment thread where
+visitors enter their display name; comments on private-room memories are also
+public to anyone who knows the room code. The comments table is created
+idempotently by `npm run db:populate` and ensured again when the API starts.
+Movie search uses the TMDB read access token
+configured as `TMDB_READ_ACCESS_TOKEN` in the root `.env`; a movie title can
+also be saved without a poster when TMDB has no match. Keep the token out of
+source control. Public previews include room details; private
 previews include only access details and the active participant count. Room
 video details and participant names are returned only after joining. New guest
 tokens are bcrypt-hashed in PostgreSQL. The home-page **Join a Watch Party**

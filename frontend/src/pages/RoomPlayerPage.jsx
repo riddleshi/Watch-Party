@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { API_URL, apiRequest } from '../api.js';
+import { EndRoomControl } from '../components/EndRoomControl.jsx';
 import { parseYouTubeVideo } from '../utils/youtube.js';
 import {
   applyYouTubePlaybackState,
@@ -106,7 +107,6 @@ export function RoomPlayerPage() {
   const [room, setRoom] = useState(location.state?.room ?? null);
   const [roomError, setRoomError] = useState('');
   const [roomEnded, setRoomEnded] = useState(false);
-  const [isEndingRoom, setIsEndingRoom] = useState(false);
   const [role, setRole] = useState('viewer');
   const [socketStatus, setSocketStatus] = useState('connecting');
   const [participants, setParticipants] = useState([]);
@@ -285,8 +285,11 @@ export function RoomPlayerPage() {
       }
       setRoomError(error.message || 'Could not connect to this watch room.');
     });
-    socket.on('room:ended', () => {
-      navigate(`/memory-wall?room=${encodeURIComponent(roomCode)}`, { replace: true });
+    socket.on('room:ended', (payload) => {
+      navigate(
+        typeof payload?.redirectTo === 'string' ? payload.redirectTo : '/memory-wall',
+        { replace: true },
+      );
     });
     socket.on('room:joined', (data) => {
       roleRef.current = data.role;
@@ -670,27 +673,6 @@ export function RoomPlayerPage() {
     socket.timeout(1200).emit('room:leave', () => navigate('/'));
   }
 
-  async function endRoom() {
-    if (!isHost || !hostToken || isEndingRoom) return;
-    const confirmed = window.confirm(
-      'End this watch party? Everyone will be sent to its memory page, and nobody will be able to rejoin.',
-    );
-    if (!confirmed) return;
-
-    setIsEndingRoom(true);
-    setRoomError('');
-    try {
-      await apiRequest(`/room/${encodeURIComponent(roomCode)}/terminate`, {
-        method: 'POST',
-        headers: { 'X-Room-Host-Token': hostToken },
-      });
-      navigate(`/memory-wall?room=${encodeURIComponent(roomCode)}`, { replace: true });
-    } catch (error) {
-      setRoomError(error.message || 'Could not end this room.');
-      setIsEndingRoom(false);
-    }
-  }
-
   async function toggleFullscreen() {
     if (!playerFrameRef.current) return;
     try {
@@ -705,8 +687,8 @@ export function RoomPlayerPage() {
     return (
       <main className="watch-room-status">
         <h1>This room has ended</h1>
-        <p>This watch party is over, but you can still view its memory.</p>
-        <Link to={`/memory-wall?room=${encodeURIComponent(roomCode)}`}>View room memory</Link>
+        <p>This watch party is over. The host may have added a memory to the Memory Wall.</p>
+        <Link to="/memory-wall">Visit the Memory Wall</Link>
         <Link to="/">Back to Watch Party</Link>
       </main>
     );
@@ -754,14 +736,11 @@ export function RoomPlayerPage() {
             <span>Share invite</span>
           </button>
           {isHost && (
-            <button
+            <EndRoomControl
               className="watch-room-end-button"
-              disabled={isEndingRoom || !hostToken}
-              onClick={endRoom}
-              type="button"
-            >
-              {isEndingRoom ? 'Ending…' : 'End room'}
-            </button>
+              hostToken={hostToken}
+              roomCode={roomCode}
+            />
           )}
           <button className="watch-room-leave-link" onClick={leaveRoom} type="button">Leave room</button>
         </div>
