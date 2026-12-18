@@ -320,7 +320,7 @@ export function MemoryWallPage() {
         </header>
 
         <section aria-labelledby="memory-wall-title" className="memory-wall-intro">
-          <p className="memory-wall-eyebrow">Good times, remembered</p>
+          <p className="memory-wall-eyebrow">Previous Parties</p>
           <h1 id="memory-wall-title">Memory Wall</h1>
           <p>A little collection of the watch parties we have shared.</p>
         </section>

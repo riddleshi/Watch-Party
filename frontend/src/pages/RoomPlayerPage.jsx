@@ -117,6 +117,10 @@ export function RoomPlayerPage() {
   const [role, setRole] = useState('viewer');
   const [socketStatus, setSocketStatus] = useState('connecting');
   const [participants, setParticipants] = useState([]);
+  const [bathroomState, setBathroomState] = useState({
+    pendingRequest: null,
+    activeBreak: null,
+  });
   const [chatMessages, setChatMessages] = useState([]);
   const [chatDraft, setChatDraft] = useState('');
   const [chatError, setChatError] = useState('');
@@ -325,6 +329,7 @@ export function RoomPlayerPage() {
         isJoined: true,
       }));
       setParticipants(data.participants);
+      setBathroomState(data.bathroomState || { pendingRequest: null, activeBreak: null });
       setChatMessages(Array.isArray(data.chatMessages) ? data.chatMessages : []);
       setChatError('');
       setIsLocked(Boolean(data.playbackState.controlsLocked));
@@ -338,6 +343,16 @@ export function RoomPlayerPage() {
       setPlaybackRevision((revision) => revision + 1);
     });
     socket.on('participants:update', setParticipants);
+    socket.on('bathroom:state', (state) => {
+      setBathroomState({
+        pendingRequest: state.pendingRequest ?? null,
+        activeBreak: state.activeBreak ?? null,
+      });
+      if (state.notice) addToast(state.notice, 'notice');
+    });
+    socket.on('bathroom:error', ({ message }) => {
+      addToast(message || 'The bathroom break action could not be completed.', 'error');
+    });
     socket.on('chat:message', (message) => {
       setChatMessages((current) => (
         current.some((item) => item.id === message.id)
@@ -618,6 +633,25 @@ export function RoomPlayerPage() {
     });
   }
 
+  function requestBathroomBreak() {
+    if (!socketRef.current?.connected) return;
+    socketRef.current.emit('bathroom:request');
+  }
+
+  function voteOnBathroomBreak(vote) {
+    const request = bathroomState.pendingRequest;
+    if (!request || !socketRef.current?.connected) return;
+    socketRef.current.emit('bathroom:vote', {
+      requestId: request.requestId,
+      vote,
+    });
+  }
+
+  function endBathroomBreak() {
+    if (!socketRef.current?.connected) return;
+    socketRef.current.emit('bathroom:end-break');
+  }
+
   function removeVideo(videoId) {
     if (!isHost) return;
     socketRef.current?.emit('playlist:change', { type: 'remove', videoId });
@@ -802,6 +836,36 @@ export function RoomPlayerPage() {
 
       {roomError && <p className="watch-room-inline-error" role="alert">{roomError}</p>}
 
+      {bathroomState.pendingRequest && (
+        <section aria-live="polite" className="watch-room-bathroom-vote">
+          <div>
+            <h2>Bathroom break vote</h2>
+            <p>
+              {bathroomState.pendingRequest.requesterName} is asking for a break.
+              {' '}Approve votes: {
+                bathroomState.pendingRequest.votes.filter((vote) => vote.vote === 'approve').length
+              }/{bathroomState.pendingRequest.votesRequired}
+            </p>
+          </div>
+          {bathroomState.pendingRequest.requesterId === participantIdRef.current ? (
+            <span>Waiting for the room to vote…</span>
+          ) : bathroomState.pendingRequest.eligibleVoterIds.includes(participantIdRef.current) ? (
+            bathroomState.pendingRequest.votes.some(
+              (vote) => vote.participantId === participantIdRef.current,
+            ) ? (
+              <span>Your vote has been recorded.</span>
+            ) : (
+              <div className="watch-room-bathroom-vote-actions">
+                <button onClick={() => voteOnBathroomBreak('approve')} type="button">Approve</button>
+                <button onClick={() => voteOnBathroomBreak('reject')} type="button">Reject</button>
+              </div>
+            )
+          ) : (
+            <span>You joined after this vote started.</span>
+          )}
+        </section>
+      )}
+
       <div className="watch-room-content">
         <section aria-label="Watch room player" className="watch-room-main">
           <div className="watch-room-player-frame" ref={playerFrameRef}>
@@ -887,6 +951,22 @@ export function RoomPlayerPage() {
               )}
             </div>
             <div className="watch-room-player-actions">
+              <button
+                className="watch-room-bathroom-request"
+                disabled={
+                  socketStatus !== 'connected' ||
+                  Boolean(bathroomState.pendingRequest) ||
+                  Boolean(bathroomState.activeBreak)
+                }
+                onClick={requestBathroomBreak}
+                type="button"
+              >
+                {bathroomState.pendingRequest
+                  ? 'Break vote in progress'
+                  : bathroomState.activeBreak
+                    ? 'Break in progress'
+                    : 'Request bathroom break'}
+              </button>
               {!isHost && (
                 <button
                   className="watch-room-jump-button"
@@ -1068,6 +1148,25 @@ export function RoomPlayerPage() {
           </div>
         ))}
       </div>
+      {bathroomState.activeBreak && (
+        <div className="watch-room-bathroom-overlay">
+          <section
+            aria-labelledby="bathroom-break-title"
+            aria-modal="true"
+            className="watch-room-bathroom-dialog"
+            role="dialog"
+          >
+            <p className="watch-room-bathroom-eyebrow">Approved by the room</p>
+            <h2 id="bathroom-break-title">A Party-pooper went on a bathroom break.</h2>
+            <p>{bathroomState.activeBreak.requesterName} will be right back!</p>
+            {bathroomState.activeBreak.requesterId === participantIdRef.current && (
+              <button onClick={endBathroomBreak} type="button">
+                End break
+              </button>
+            )}
+          </section>
+        </div>
+      )}
     </main>
   );
 }

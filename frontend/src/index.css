@@ -1936,7 +1936,127 @@ input {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 12px;
+}
+
+.watch-room-bathroom-request,
+.watch-room-bathroom-vote-actions button {
+  padding: 8px 11px;
+  border: 2px solid var(--room-ink);
+  border-radius: 8px 10px 7px 9px;
+  background: #ffdc65;
+  color: var(--room-ink);
+  font-family: "Rye", Georgia, serif;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.watch-room-bathroom-request:disabled,
+.watch-room-bathroom-vote-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.watch-room-bathroom-vote {
+  display: flex;
+  width: min(100%, 1440px);
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 14px auto 0;
+  padding: 12px 16px;
+  border: 3px solid var(--room-ink);
+  border-radius: 10px 13px 9px 12px;
+  background: #a4a9df;
+  box-shadow: 3px 3px 0 var(--room-orange);
+  color: var(--room-ink);
+}
+
+.watch-room-bathroom-vote h2 {
+  margin: 0;
+  font-family: "Rye", Georgia, serif;
+  font-size: 16px;
+  font-weight: 400;
+}
+
+.watch-room-bathroom-vote p {
+  margin: 5px 0 0;
+  font-size: 12px;
+}
+
+.watch-room-bathroom-vote > span {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.watch-room-bathroom-vote-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.watch-room-bathroom-vote-actions button:last-child {
+  background: #f17b58;
+}
+
+.watch-room-bathroom-overlay {
+  position: fixed;
+  z-index: 50;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 22px;
+  background: rgb(8 9 31 / 55%);
+  backdrop-filter: blur(8px);
+}
+
+.watch-room-bathroom-dialog {
+  width: min(100%, 480px);
+  padding: clamp(24px, 5vw, 40px);
+  transform: rotate(-1deg);
+  border: 4px solid var(--room-ink);
+  border-radius: 16px 20px 14px 18px;
+  background: #ffeadf;
+  box-shadow: 8px 8px 0 #ee7958;
+  color: var(--room-ink);
+  text-align: center;
+}
+
+.watch-room-bathroom-eyebrow {
+  margin: 0 0 12px;
+  color: #704638;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.watch-room-bathroom-dialog h2 {
+  margin: 0;
+  font-family: "Rye", Georgia, serif;
+  font-size: clamp(22px, 5vw, 34px);
+  font-weight: 400;
+  line-height: 1.25;
+}
+
+.watch-room-bathroom-dialog > p:not(.watch-room-bathroom-eyebrow) {
+  margin: 13px 0 0;
+  color: #594f4b;
+  font-size: 14px;
+}
+
+.watch-room-bathroom-dialog button {
+  margin-top: 22px;
+  padding: 11px 20px;
+  border: 3px solid var(--room-ink);
+  border-radius: 9px 12px 8px 11px;
+  background: #76f47a;
+  color: var(--room-ink);
+  font-family: "Rye", Georgia, serif;
+  font-size: 14px;
+  cursor: pointer;
 }
 
 .watch-room-sync-status {
