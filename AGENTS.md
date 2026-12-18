@@ -138,14 +138,11 @@ API base URL is `http://localhost:8080` in development:
 | `POST` | `/login` | JSON body `{ "email", "password" }`; starts an authenticated session. |
 | `POST` | `/logout` | Destroys the current session and clears its cookie. |
 | `GET` | `/profile` | Returns the signed-in user; returns `401` if unauthenticated. |
-| `POST` | `/room/:roomCode/terminate` | Requires `X-Room-Host-Token` and `{ "addToMemory": boolean }`; when true, also requires a movie or YouTube selection. A YouTube memory includes every distinct video ever added to the room. Ends the room and deactivates participants in one transaction, saving a memory only when requested. Repeating the request is harmless. |
+| `POST` | `/room/:roomCode/terminate` | Requires `X-Room-Host-Token`; ends the room, deactivates participants, and saves a memory snapshot in one transaction. Repeating the request is harmless. |
 | `GET` | `/memories` | Lists public room memories newest first; private memories are not included. |
 | `GET` | `/room/:roomCode/memory` | Returns a room memory; private rooms require the host token or a participant token. |
-| `GET` | `/room/:roomCode/comments` | Lists comments for an existing memory; comments are public, including comments on private-room memories. |
-| `POST` | `/room/:roomCode/comments` | Publicly adds `{ "authorName", "comment" }` to an existing memory; the entered name is shown with the comment. |
 | `GET` | `/movieSearch?query=` | Searches TMDB and returns up to five movie results; uses `TMDB_READ_ACCESS_TOKEN` from the root `.env`. |
-| `PATCH` | `/room/:roomCode/memory/media` | Requires `X-Room-Host-Token` and `{ "mediaType": "movie" \| "youtube" }`; updates the memory type and fetches the YouTube title when selected. |
-| `PATCH` | `/room/:roomCode/memory/movie` | Requires `X-Room-Host-Token` and either `{ "movieId" }` or `{ "movieTitle" }`; saves TMDB movie details or a manual title without a poster. |
+| `PATCH` | `/room/:roomCode/memory/movie` | Requires a room member token and `{ "movieId" }`; looks up the movie through TMDB and saves it to the room memory. |
 | `GET` | `/room/:roomCode/preview` | Returns public room details or only private-room access details and participant count; never returns video or participant names. |
 | `GET` | `/room/:roomCode/lobby` | Requires `X-Room-Participant-Token` or the host token; returns room playback state and active participants only after authorization. |
 | `GET` | `/room/:roomCode` | Returns safe public room details before joining; private rooms require a valid host or joined session. |
@@ -172,16 +169,15 @@ host token and guests with either their participant token or the existing
 server-side room session. Events include
 `room:joined`, `participants:update`, `participant:event`, `playback:update`,
 `playback:command`, `playlist:change`, `room:controls`, `chat:send`,
-`chat:message`, `chat:error`, `bathroom:request`, `bathroom:vote`, and
-`bathroom:end-break`. A bathroom break begins only after all other connected
-participants approve; only the requester can end an active break.
-Send `{ "text": "..." }` with `chat:send`;
-the server assigns sender identity from the authenticated socket and broadcasts
-an ID, display name, role, text, and timestamp. Messages must contain 1–500
-trimmed characters; each connection is limited to five messages per five
-seconds. The latest 100 messages are included in `room:joined` and kept in
-process memory only. They are cleared when the final participant leaves or the
-API restarts.
+`chat:message`, `chat:error`, `bathroom:request`, `bathroom:vote`,
+`bathroom:end-break`, `bathroom:state`, and `bathroom:error`. A bathroom break
+begins only after all other connected participants approve; only the requester
+can end an active break. Send `{ "text": "..." }` with `chat:send`; the server
+assigns sender identity from the authenticated socket and broadcasts an ID,
+display name, role, text, and timestamp. Messages must contain 1–500 trimmed
+characters; each connection is limited to five messages per five seconds. The
+latest 100 messages are included in `room:joined` and kept in process memory
+only. They are cleared when the final participant leaves or the API restarts.
 
 Playback and playlist state and distinct-video history are stored in the room
 row; live participant state is kept in server memory and mirrored to
@@ -194,11 +190,11 @@ Socket.IO connections are rejected. Termination emits `room:ended` with a
 choose whether to save a memory before ending; declining ends the room without
 inserting a `room_memories` row. When saving, the host selects Movie or YouTube
 before termination. YouTube room memories store each distinct video ever added,
-including videos removed from the active playlist, in `room_memories.youtube_videos`.
-The idempotent database setup adds this JSONB column and backfills existing
-memories from saved room history and playlists when available. Videos removed
-before history tracking existed cannot be recovered. The Memory Wall is
-read-only, and memory update endpoints require the host token.
+including videos removed from the active playlist, in
+`room_memories.youtube_videos`. The idempotent database setup adds this JSONB
+column and backfills existing memories from saved room history and playlists
+when available. Videos removed before history tracking existed cannot be
+recovered. The Memory Wall is read-only.
 
 Viewers compare their position with the latest server playback timestamp and
 seek when drift exceeds 1.5 seconds. **Jump to host** requests an immediate
