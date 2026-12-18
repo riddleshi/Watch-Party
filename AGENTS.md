@@ -179,16 +179,22 @@ characters; each connection is limited to five messages per five seconds. The
 latest 100 messages are included in `room:joined` and kept in process memory
 only. They are cleared when the final participant leaves or the API restarts.
 
-Playback and playlist state are stored in the room row; live participant state
-is kept in server memory and mirrored to
+Playback and playlist state and distinct-video history are stored in the room
+row; live participant state is kept in server memory and mirrored to
 `room_participants` for active-count checks and authorized lobby responses.
 Disconnected participants are retained for 30 seconds to allow reconnection.
 
 Ended rooms return HTTP 410 from join, lobby, and watch-room requests, and new
 Socket.IO connections are rejected. Termination emits `room:ended` with a
-`redirectTo` path for connected clients and disconnects their sockets. Ending a
-room saves a memory snapshot. Room members can select or update the movie shown
-on that memory from the Memory Wall.
+`redirectTo` path for connected clients and disconnects their sockets. Hosts
+choose whether to save a memory before ending; declining ends the room without
+inserting a `room_memories` row. When saving, the host selects Movie or YouTube
+before termination. YouTube room memories store each distinct video ever added,
+including videos removed from the active playlist, in
+`room_memories.youtube_videos`. The idempotent database setup adds this JSONB
+column and backfills existing memories from saved room history and playlists
+when available. Videos removed before history tracking existed cannot be
+recovered. The Memory Wall is read-only.
 
 Viewers compare their position with the latest server playback timestamp and
 seek when drift exceeds 1.5 seconds. **Jump to host** requests an immediate

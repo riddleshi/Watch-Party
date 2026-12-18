@@ -133,6 +133,12 @@ function HomePage() {
         </Link>
       </section>
 
+      <div className="home-memory-wall-action">
+        <Link className="home-memory-wall-button" to="/memory-wall">
+          Watch Party Memory Wall
+        </Link>
+      </div>
+
       {recentRoom && (
         <section aria-label="Recently joined room" className="home-rejoin-room">
           <div>
