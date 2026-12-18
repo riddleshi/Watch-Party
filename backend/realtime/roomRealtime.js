@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const db = require('../db/queries');
 const {
@@ -10,9 +11,14 @@ const {
 } = require('../utils/youtube');
 
 const MAX_PLAYLIST_ITEMS = 100;
+const MAX_CHAT_MESSAGE_LENGTH = 500;
+const MAX_CHAT_HISTORY = 100;
+const CHAT_RATE_LIMIT = 5;
+const CHAT_RATE_WINDOW_MS = 5000;
 const DISCONNECT_GRACE_MS = 30000;
 const roomParticipants = new Map();
 const roomPlaybackStates = new Map();
+const roomChatMessages = new Map();
 const roomQueues = new Map();
 const disconnectTimers = new Map();
 
@@ -262,6 +268,7 @@ function installRoomRealtime(io, dependencies = {}) {
       participantId,
       role,
       participants: listParticipants(roomCode),
+      chatMessages: roomChatMessages.get(roomCode) ?? [],
       playbackState,
       serverNow: Date.now(),
     });
@@ -278,6 +285,45 @@ function installRoomRealtime(io, dependencies = {}) {
       });
     }
     io.to(roomCode).emit('participants:update', listParticipants(roomCode));
+
+    socket.data.chatSentAt = [];
+    socket.on('chat:send', (payload = {}, acknowledge) => {
+      const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+      if (!text || text.length > MAX_CHAT_MESSAGE_LENGTH) {
+        const message = `Chat messages must contain 1–${MAX_CHAT_MESSAGE_LENGTH} characters.`;
+        socket.emit('chat:error', { message });
+        if (typeof acknowledge === 'function') acknowledge({ ok: false, message });
+        return;
+      }
+
+      const now = Date.now();
+      socket.data.chatSentAt = socket.data.chatSentAt
+        .filter((timestamp) => now - timestamp < CHAT_RATE_WINDOW_MS);
+      if (socket.data.chatSentAt.length >= CHAT_RATE_LIMIT) {
+        const message = 'You are sending messages too quickly. Please wait a moment.';
+        socket.emit('chat:error', { message });
+        if (typeof acknowledge === 'function') acknowledge({ ok: false, message });
+        return;
+      }
+      socket.data.chatSentAt.push(now);
+
+      const message = {
+        id: crypto.randomUUID(),
+        participantId,
+        displayName,
+        role,
+        text,
+        sentAt: new Date(now).toISOString(),
+      };
+      const messages = roomChatMessages.get(roomCode) ?? [];
+      messages.push(message);
+      if (messages.length > MAX_CHAT_HISTORY) {
+        messages.splice(0, messages.length - MAX_CHAT_HISTORY);
+      }
+      roomChatMessages.set(roomCode, messages);
+      io.to(roomCode).emit('chat:message', message);
+      if (typeof acknowledge === 'function') acknowledge({ ok: true, id: message.id });
+    });
 
     socket.on('playback:command', async (command = {}) => {
       try {
@@ -495,6 +541,7 @@ function installRoomRealtime(io, dependencies = {}) {
         if (participants.size === 0) {
           roomParticipants.delete(roomCode);
           roomPlaybackStates.delete(roomCode);
+          roomChatMessages.delete(roomCode);
         }
       }
       if (databaseParticipantId) {
@@ -541,6 +588,7 @@ function installRoomRealtime(io, dependencies = {}) {
         if (participants.size === 0) {
           roomParticipants.delete(roomCode);
           roomPlaybackStates.delete(roomCode);
+          roomChatMessages.delete(roomCode);
         }
       }, DISCONNECT_GRACE_MS);
       timer.unref();
