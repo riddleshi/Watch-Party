@@ -3,7 +3,7 @@
 Watch Party is a web application for watching videos together remotely. The
 current starter includes authentication, room creation, and an initial
 YouTube-based watch-room player with Socket.IO participant presence and
-synchronized playback.
+synchronized playback and real-time room chat.
 
 ## Technology
 
@@ -16,7 +16,7 @@ This project follows the JavaScript PERN approach used in
 - **N**ode.js — JavaScript runtime
 - **Database access:** `pg` with parameterized SQL, as in the reference project
 - **Authentication:** Passport Local, `express-session`, and `bcryptjs`
-- **Real-time:** Socket.IO for room presence and playback events
+- **Real-time:** Socket.IO for room presence, playback, and chat events
 - **Styling:** Tailwind CSS
 
 The assignment also lists TypeScript, Next.js, Prisma, and Vercel.
@@ -95,7 +95,7 @@ Create a room from the home screen and choose **Enter Room** to open its host
 view. Guests use the share link, enter a display name, and enter a password for
 private rooms. The room screen includes a **Share invite** button, a live
 participant panel with host badge, join time and connection status, join/leave
-notifications, and a collapsible playlist panel.
+notifications, a real-time room chat, and a collapsible side panel.
 
 The host can add YouTube URLs, play/pause, seek, lock or allow viewer controls,
 change volume, and use fullscreen. Playback commands, playlist edits, and
@@ -103,6 +103,11 @@ control-lock changes are broadcast through Socket.IO and playback/playlist
 state is stored in PostgreSQL. Viewers see a sync indicator and are
 automatically re-synced when drift exceeds 1.5 seconds; **Jump to host** requests
 an immediate re-sync. Only YouTube videos are playable.
+Room chat is available to every authorized participant. Messages are limited to
+500 characters and five messages per connection per five seconds. The latest
+100 messages are shared with new and reconnecting participants, held in API
+memory, and cleared when the room empties or the API restarts; chat is not
+stored in PostgreSQL.
 The host can select **End room** from the room-created page or watch-room
 header. The host can choose whether to add a memory before ending: a YouTube
 memory lists every distinct video ever added to the room, including videos

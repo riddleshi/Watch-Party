@@ -133,6 +133,51 @@ test('real-time rooms authorize participants and synchronize playback and presen
   await secondGuest.joined;
   assert.equal((await hostRosterEvent).participant.displayName, 'Guest two');
 
+  const receivedChat = [
+    waitForEvent(host, 'chat:message'),
+    waitForEvent(secondGuest.socket, 'chat:message'),
+    waitForEvent(guestResult.socket, 'chat:message'),
+  ];
+  const chatAcknowledgement = new Promise((resolve) => {
+    guestResult.socket.emit('chat:send', {
+      text: '  Hello, room!  ',
+      displayName: 'Forged name',
+      role: 'host',
+    }, resolve);
+  });
+  const [hostChat, secondGuestChat, senderChat, acknowledgement] = await Promise.all([
+    ...receivedChat,
+    chatAcknowledgement,
+  ]);
+  assert.equal(acknowledgement.ok, true);
+  assert.equal(acknowledgement.id, hostChat.id);
+  assert.equal(hostChat.text, 'Hello, room!');
+  assert.equal(hostChat.displayName, 'Guest one');
+  assert.equal(hostChat.role, 'viewer');
+  assert.equal(secondGuestChat.id, hostChat.id);
+  assert.equal(senderChat.id, hostChat.id);
+
+  const lateGuest = await joinAsGuest(origin, roomCode, 'three', 'Guest three');
+  sockets.push(lateGuest.socket);
+  const lateGuestInfo = await lateGuest.joined;
+  assert.equal(lateGuestInfo.chatMessages.length, 1);
+  assert.equal(lateGuestInfo.chatMessages[0].id, hostChat.id);
+
+  const emptyChatError = waitForEvent(guestResult.socket, 'chat:error');
+  guestResult.socket.emit('chat:send', { text: '   ' });
+  assert.match((await emptyChatError).message, /1–500 characters/i);
+
+  const longChatError = waitForEvent(guestResult.socket, 'chat:error');
+  guestResult.socket.emit('chat:send', { text: 'x'.repeat(501) });
+  assert.match((await longChatError).message, /1–500 characters/i);
+
+  for (let index = 0; index < 4; index += 1) {
+    guestResult.socket.emit('chat:send', { text: `Message ${index}` });
+  }
+  const rateLimitError = waitForEvent(guestResult.socket, 'chat:error');
+  guestResult.socket.emit('chat:send', { text: 'Too many messages' });
+  assert.match((await rateLimitError).message, /too quickly/i);
+
   const addedToGuest = waitForEvent(guestResult.socket, 'playback:update', (update) => (
     update.action === 'playlist-add'
   ));

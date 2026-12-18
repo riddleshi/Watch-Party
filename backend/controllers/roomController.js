@@ -827,6 +827,8 @@ async function movieSearch(req, res, next) {
     const movies = await tmdb.searchMovies(query);
     return res.status(200).json({ movies });
   } catch (error) {
+    console.error(error);
+    console.log(`Error occurred while searching for movies with query: "${query}"`);
     return handleTmdbError(error, res, next);
   }
 }

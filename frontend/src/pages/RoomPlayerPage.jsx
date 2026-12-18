@@ -67,6 +67,13 @@ function formatJoinedTime(value) {
     : date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
+function formatChatTime(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ''
+    : date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
 function PlayerIcon({ name }) {
   if (name === 'play') {
     return <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z" /></svg>;
@@ -110,6 +117,9 @@ export function RoomPlayerPage() {
   const [role, setRole] = useState('viewer');
   const [socketStatus, setSocketStatus] = useState('connecting');
   const [participants, setParticipants] = useState([]);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [chatDraft, setChatDraft] = useState('');
+  const [chatError, setChatError] = useState('');
   const [playlist, setPlaylist] = useState([]);
   const [currentVideoId, setCurrentVideoId] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
@@ -130,6 +140,7 @@ export function RoomPlayerPage() {
   const [playbackRevision, setPlaybackRevision] = useState(0);
   const playerMountRef = useRef(null);
   const playerRef = useRef(null);
+  const chatListRef = useRef(null);
   const playerVolumeRef = useRef(volume);
   const playerFrameRef = useRef(null);
   const socketRef = useRef(null);
@@ -314,6 +325,8 @@ export function RoomPlayerPage() {
         isJoined: true,
       }));
       setParticipants(data.participants);
+      setChatMessages(Array.isArray(data.chatMessages) ? data.chatMessages : []);
+      setChatError('');
       setIsLocked(Boolean(data.playbackState.controlsLocked));
       playbackRef.current = data.playbackState;
       playbackUpdateRef.current = { action: 'resync', force: true };
@@ -325,6 +338,16 @@ export function RoomPlayerPage() {
       setPlaybackRevision((revision) => revision + 1);
     });
     socket.on('participants:update', setParticipants);
+    socket.on('chat:message', (message) => {
+      setChatMessages((current) => (
+        current.some((item) => item.id === message.id)
+          ? current
+          : [...current, message].slice(-100)
+      ));
+    });
+    socket.on('chat:error', ({ message }) => {
+      setChatError(message || 'Your message could not be sent.');
+    });
     socket.on('participant:event', ({ type, participant }) => {
       if (!participant || participant.participantId === participantIdRef.current) return;
       const messages = {
@@ -366,6 +389,11 @@ export function RoomPlayerPage() {
       socketRef.current = null;
     };
   }, [addToast, hostToken, isJoined, navigate, participantToken, room?.name, roomCode]);
+
+  useEffect(() => {
+    const list = chatListRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [chatMessages]);
 
   useEffect(() => {
     if (!room || !isJoined) return undefined;
@@ -561,6 +589,32 @@ export function RoomPlayerPage() {
         window.YT?.PlayerState,
         playbackRef.current?.isPlaying ?? isPlaying,
       ),
+    });
+  }
+
+  function sendChatMessage(event) {
+    event.preventDefault();
+    const text = chatDraft.trim();
+    if (!text) {
+      setChatError('Write a message before sending.');
+      return;
+    }
+    if (text.length > 500) {
+      setChatError('Messages can be up to 500 characters.');
+      return;
+    }
+    if (!socketRef.current?.connected) {
+      setChatError('Chat is unavailable while reconnecting.');
+      return;
+    }
+
+    setChatError('');
+    socketRef.current.emit('chat:send', { text }, (result) => {
+      if (!result?.ok) {
+        setChatError(result?.message || 'Your message could not be sent.');
+        return;
+      }
+      setChatDraft((current) => (current === text ? '' : current));
     });
   }
 
@@ -890,6 +944,54 @@ export function RoomPlayerPage() {
                   <li className="watch-room-empty-participants">Waiting for people to join…</li>
                 )}
               </ul>
+            </section>
+
+            <section aria-labelledby="room-chat-heading" className="watch-room-panel-card watch-room-chat-card">
+              <div className="watch-room-panel-title">
+                <h2 id="room-chat-heading">Room chat</h2>
+                <span>{chatMessages.length} {chatMessages.length === 1 ? 'message' : 'messages'}</span>
+              </div>
+              <ol
+                aria-live="polite"
+                aria-relevant="additions"
+                className="watch-room-chat-list"
+                ref={chatListRef}
+              >
+                {chatMessages.map((message) => (
+                  <li className="watch-room-chat-message" key={message.id}>
+                    <div className="watch-room-chat-message-heading">
+                      <strong>{message.displayName}</strong>
+                      <span>{message.role === 'host' ? 'Host' : 'Guest'}</span>
+                      <time dateTime={message.sentAt}>{formatChatTime(message.sentAt)}</time>
+                    </div>
+                    <p>{message.text}</p>
+                  </li>
+                ))}
+                {chatMessages.length === 0 && (
+                  <li className="watch-room-chat-empty">No messages yet. Say hello!</li>
+                )}
+              </ol>
+              <form className="watch-room-chat-form" onSubmit={sendChatMessage}>
+                <label className="sr-only" htmlFor="watch-room-chat-input">Message your room</label>
+                <textarea
+                  autoComplete="off"
+                  disabled={socketStatus !== 'connected'}
+                  id="watch-room-chat-input"
+                  maxLength={500}
+                  onChange={(event) => {
+                    setChatDraft(event.target.value);
+                    setChatError('');
+                  }}
+                  placeholder="Write a message..."
+                  rows={2}
+                  value={chatDraft}
+                />
+                <button disabled={socketStatus !== 'connected' || !chatDraft.trim()} type="submit">
+                  Send
+                </button>
+              </form>
+              {chatError && <p aria-live="polite" className="watch-room-chat-error" role="status">{chatError}</p>}
+              <p className="watch-room-chat-hint">Messages are visible to everyone in this room.</p>
             </section>
 
             <section aria-labelledby="playlist-heading" className="watch-room-panel-card watch-room-playlist-card">
