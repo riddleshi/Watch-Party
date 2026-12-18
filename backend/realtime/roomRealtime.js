@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const db = require('../db/queries');
 const {
@@ -10,9 +11,16 @@ const {
 } = require('../utils/youtube');
 
 const MAX_PLAYLIST_ITEMS = 100;
+const MAX_CHAT_MESSAGE_LENGTH = 500;
+const MAX_CHAT_HISTORY = 100;
+const CHAT_RATE_LIMIT = 5;
+const CHAT_RATE_WINDOW_MS = 5000;
 const DISCONNECT_GRACE_MS = 30000;
+const BATHROOM_REQUEST_TIMEOUT_MS = 60000;
 const roomParticipants = new Map();
 const roomPlaybackStates = new Map();
+const roomChatMessages = new Map();
+const roomBathroomStates = new Map();
 const roomQueues = new Map();
 const disconnectTimers = new Map();
 
@@ -112,6 +120,101 @@ function listParticipants(roomCode) {
       Number(right.role === 'host') - Number(left.role === 'host') ||
       left.joinedAt.localeCompare(right.joinedAt)
     ));
+}
+
+function getBathroomState(roomCode) {
+  let state = roomBathroomStates.get(roomCode);
+  if (!state) {
+    state = { pendingRequest: null, activeBreak: null, timeout: null };
+    roomBathroomStates.set(roomCode, state);
+  }
+  return state;
+}
+
+function publicBathroomState(state) {
+  return {
+    pendingRequest: state.pendingRequest
+      ? {
+        requestId: state.pendingRequest.requestId,
+        requesterId: state.pendingRequest.requesterId,
+        requesterName: state.pendingRequest.requesterName,
+        eligibleVoterIds: state.pendingRequest.eligibleVoterIds,
+        votesRequired: state.pendingRequest.votesRequired,
+        votes: state.pendingRequest.votes,
+        expiresAt: state.pendingRequest.expiresAt,
+      }
+      : null,
+    activeBreak: state.activeBreak,
+  };
+}
+
+function broadcastBathroomState(io, roomCode, notice) {
+  const state = roomBathroomStates.get(roomCode);
+  if (!state) return;
+  io.to(roomCode).emit('bathroom:state', {
+    ...publicBathroomState(state),
+    ...(notice ? { notice } : {}),
+  });
+}
+
+function clearBathroomRequestTimeout(state) {
+  if (state.timeout) clearTimeout(state.timeout);
+  state.timeout = null;
+}
+
+function reconcileBathroomDeparture(io, roomCode, participantId) {
+  const state = roomBathroomStates.get(roomCode);
+  if (!state) return;
+
+  if (state.activeBreak?.requesterId === participantId) {
+    state.activeBreak = null;
+    broadcastBathroomState(io, roomCode, 'The bathroom break ended because its requester left the room.');
+  }
+
+  const request = state.pendingRequest;
+  if (!request) return;
+  if (request.requesterId === participantId) {
+    clearBathroomRequestTimeout(state);
+    state.pendingRequest = null;
+    broadcastBathroomState(io, roomCode, 'The bathroom break request was canceled because its requester left.');
+    return;
+  }
+  if (!request.eligibleVoterIds.includes(participantId)) return;
+
+  request.eligibleVoterIds = request.eligibleVoterIds.filter((id) => id !== participantId);
+  request.votes = request.votes.filter((vote) => vote.participantId !== participantId);
+  if (request.eligibleVoterIds.length === 0) {
+    clearBathroomRequestTimeout(state);
+    state.pendingRequest = null;
+    broadcastBathroomState(io, roomCode, 'The bathroom break request was canceled because no voters remain.');
+    return;
+  }
+
+  request.votesRequired = request.eligibleVoterIds.length;
+  const approvals = request.votes.filter((vote) => vote.vote === 'approve').length;
+  const remainingVotes = request.eligibleVoterIds.length - request.votes.length;
+  if (approvals >= request.votesRequired) {
+    clearBathroomRequestTimeout(state);
+    state.activeBreak = {
+      requestId: request.requestId,
+      requesterId: request.requesterId,
+      requesterName: request.requesterName,
+    };
+    state.pendingRequest = null;
+    broadcastBathroomState(io, roomCode);
+  } else if (approvals + remainingVotes < request.votesRequired) {
+    clearBathroomRequestTimeout(state);
+    state.pendingRequest = null;
+    broadcastBathroomState(io, roomCode, 'The bathroom break request was not approved.');
+  } else {
+    broadcastBathroomState(io, roomCode);
+  }
+}
+
+function clearRoomBathroomState(roomCode) {
+  const state = roomBathroomStates.get(roomCode);
+  if (state) clearBathroomRequestTimeout(state);
+  roomBathroomStates.delete(roomCode);
 }
 
 function serializeRoomUpdate(roomCode, operation) {
@@ -262,6 +365,8 @@ function installRoomRealtime(io, dependencies = {}) {
       participantId,
       role,
       participants: listParticipants(roomCode),
+      chatMessages: roomChatMessages.get(roomCode) ?? [],
+      bathroomState: publicBathroomState(getBathroomState(roomCode)),
       playbackState,
       serverNow: Date.now(),
     });
@@ -278,6 +383,140 @@ function installRoomRealtime(io, dependencies = {}) {
       });
     }
     io.to(roomCode).emit('participants:update', listParticipants(roomCode));
+
+    socket.data.chatSentAt = [];
+    socket.on('bathroom:request', () => {
+      const state = getBathroomState(roomCode);
+      if (state.activeBreak) {
+        socket.emit('bathroom:error', { message: 'A bathroom break is already in progress.' });
+        return;
+      }
+      if (state.pendingRequest) {
+        socket.emit('bathroom:error', { message: 'A bathroom break request is already being voted on.' });
+        return;
+      }
+
+      const eligibleVoterIds = [...participants.values()]
+        .filter((item) => item.participantId !== participantId && item.status === 'connected')
+        .map((item) => item.participantId);
+      if (eligibleVoterIds.length === 0) {
+        socket.emit('bathroom:error', { message: 'At least one other connected participant is needed to approve a break.' });
+        return;
+      }
+
+      const requestId = crypto.randomUUID();
+      const votesRequired = eligibleVoterIds.length;
+      state.pendingRequest = {
+        requestId,
+        requesterId: participantId,
+        requesterName: displayName,
+        eligibleVoterIds,
+        votesRequired,
+        votes: [],
+        expiresAt: Date.now() + BATHROOM_REQUEST_TIMEOUT_MS,
+      };
+      state.timeout = setTimeout(() => {
+        const latestState = roomBathroomStates.get(roomCode);
+        if (latestState?.pendingRequest?.requestId !== requestId) return;
+        latestState.pendingRequest = null;
+        latestState.timeout = null;
+        broadcastBathroomState(io, roomCode, 'The bathroom break request expired without enough votes.');
+      }, BATHROOM_REQUEST_TIMEOUT_MS);
+      state.timeout.unref();
+      broadcastBathroomState(io, roomCode);
+    });
+
+    socket.on('bathroom:vote', (payload = {}) => {
+      const state = getBathroomState(roomCode);
+      const request = state.pendingRequest;
+      if (
+        !request ||
+        payload.requestId !== request.requestId ||
+        !request.eligibleVoterIds.includes(participantId)
+      ) {
+        socket.emit('bathroom:error', { message: 'There is no bathroom break vote for you to answer.' });
+        return;
+      }
+      if (request.votes.some((vote) => vote.participantId === participantId)) {
+        socket.emit('bathroom:error', { message: 'You have already voted on this break request.' });
+        return;
+      }
+      if (payload.vote !== 'approve' && payload.vote !== 'reject') {
+        socket.emit('bathroom:error', { message: 'Choose approve or reject.' });
+        return;
+      }
+
+      request.votes.push({ participantId, vote: payload.vote });
+      const approvals = request.votes.filter((vote) => vote.vote === 'approve').length;
+      if (approvals >= request.votesRequired) {
+        clearBathroomRequestTimeout(state);
+        state.activeBreak = {
+          requestId: request.requestId,
+          requesterId: request.requesterId,
+          requesterName: request.requesterName,
+        };
+        state.pendingRequest = null;
+        broadcastBathroomState(io, roomCode);
+        return;
+      }
+
+      const remainingVotes = request.eligibleVoterIds.length - request.votes.length;
+      if (approvals + remainingVotes < request.votesRequired) {
+        clearBathroomRequestTimeout(state);
+        state.pendingRequest = null;
+        broadcastBathroomState(io, roomCode, 'The bathroom break request was not approved.');
+        return;
+      }
+      broadcastBathroomState(io, roomCode);
+    });
+
+    socket.on('bathroom:end-break', () => {
+      const state = roomBathroomStates.get(roomCode);
+      if (state?.activeBreak?.requesterId !== participantId) {
+        socket.emit('bathroom:error', { message: 'Only the participant who requested the break can end it.' });
+        return;
+      }
+      state.activeBreak = null;
+      broadcastBathroomState(io, roomCode, 'The bathroom break has ended.');
+    });
+
+    socket.on('chat:send', (payload = {}, acknowledge) => {
+      const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+      if (!text || text.length > MAX_CHAT_MESSAGE_LENGTH) {
+        const message = `Chat messages must contain 1–${MAX_CHAT_MESSAGE_LENGTH} characters.`;
+        socket.emit('chat:error', { message });
+        if (typeof acknowledge === 'function') acknowledge({ ok: false, message });
+        return;
+      }
+
+      const now = Date.now();
+      socket.data.chatSentAt = socket.data.chatSentAt
+        .filter((timestamp) => now - timestamp < CHAT_RATE_WINDOW_MS);
+      if (socket.data.chatSentAt.length >= CHAT_RATE_LIMIT) {
+        const message = 'You are sending messages too quickly. Please wait a moment.';
+        socket.emit('chat:error', { message });
+        if (typeof acknowledge === 'function') acknowledge({ ok: false, message });
+        return;
+      }
+      socket.data.chatSentAt.push(now);
+
+      const message = {
+        id: crypto.randomUUID(),
+        participantId,
+        displayName,
+        role,
+        text,
+        sentAt: new Date(now).toISOString(),
+      };
+      const messages = roomChatMessages.get(roomCode) ?? [];
+      messages.push(message);
+      if (messages.length > MAX_CHAT_HISTORY) {
+        messages.splice(0, messages.length - MAX_CHAT_HISTORY);
+      }
+      roomChatMessages.set(roomCode, messages);
+      io.to(roomCode).emit('chat:message', message);
+      if (typeof acknowledge === 'function') acknowledge({ ok: true, id: message.id });
+    });
 
     socket.on('playback:command', async (command = {}) => {
       try {
@@ -481,6 +720,7 @@ function installRoomRealtime(io, dependencies = {}) {
         if (timer) clearTimeout(timer);
         disconnectTimers.delete(timerKey);
         participants.delete(participantId);
+        reconcileBathroomDeparture(io, roomCode, participantId);
         io.to(roomCode).emit('participant:event', {
           type: 'left',
           participant: {
@@ -495,6 +735,8 @@ function installRoomRealtime(io, dependencies = {}) {
         if (participants.size === 0) {
           roomParticipants.delete(roomCode);
           roomPlaybackStates.delete(roomCode);
+          roomChatMessages.delete(roomCode);
+          clearRoomBathroomState(roomCode);
         }
       }
       if (databaseParticipantId) {
@@ -522,6 +764,7 @@ function installRoomRealtime(io, dependencies = {}) {
         const latest = participants.get(participantId);
         if (!latest || latest.status !== 'reconnecting') return;
         participants.delete(participantId);
+        reconcileBathroomDeparture(io, roomCode, participantId);
         if (databaseParticipantId) {
           setRoomParticipantActive(roomCode, databaseParticipantId, false).catch((error) => {
             sendRoomError(socket, error, 'Could not update your room presence.');
@@ -541,6 +784,8 @@ function installRoomRealtime(io, dependencies = {}) {
         if (participants.size === 0) {
           roomParticipants.delete(roomCode);
           roomPlaybackStates.delete(roomCode);
+          roomChatMessages.delete(roomCode);
+          clearRoomBathroomState(roomCode);
         }
       }, DISCONNECT_GRACE_MS);
       timer.unref();

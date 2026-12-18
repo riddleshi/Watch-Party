@@ -133,6 +133,51 @@ test('real-time rooms authorize participants and synchronize playback and presen
   await secondGuest.joined;
   assert.equal((await hostRosterEvent).participant.displayName, 'Guest two');
 
+  const receivedChat = [
+    waitForEvent(host, 'chat:message'),
+    waitForEvent(secondGuest.socket, 'chat:message'),
+    waitForEvent(guestResult.socket, 'chat:message'),
+  ];
+  const chatAcknowledgement = new Promise((resolve) => {
+    guestResult.socket.emit('chat:send', {
+      text: '  Hello, room!  ',
+      displayName: 'Forged name',
+      role: 'host',
+    }, resolve);
+  });
+  const [hostChat, secondGuestChat, senderChat, acknowledgement] = await Promise.all([
+    ...receivedChat,
+    chatAcknowledgement,
+  ]);
+  assert.equal(acknowledgement.ok, true);
+  assert.equal(acknowledgement.id, hostChat.id);
+  assert.equal(hostChat.text, 'Hello, room!');
+  assert.equal(hostChat.displayName, 'Guest one');
+  assert.equal(hostChat.role, 'viewer');
+  assert.equal(secondGuestChat.id, hostChat.id);
+  assert.equal(senderChat.id, hostChat.id);
+
+  const lateGuest = await joinAsGuest(origin, roomCode, 'three', 'Guest three');
+  sockets.push(lateGuest.socket);
+  const lateGuestInfo = await lateGuest.joined;
+  assert.equal(lateGuestInfo.chatMessages.length, 1);
+  assert.equal(lateGuestInfo.chatMessages[0].id, hostChat.id);
+
+  const emptyChatError = waitForEvent(guestResult.socket, 'chat:error');
+  guestResult.socket.emit('chat:send', { text: '   ' });
+  assert.match((await emptyChatError).message, /1–500 characters/i);
+
+  const longChatError = waitForEvent(guestResult.socket, 'chat:error');
+  guestResult.socket.emit('chat:send', { text: 'x'.repeat(501) });
+  assert.match((await longChatError).message, /1–500 characters/i);
+
+  for (let index = 0; index < 4; index += 1) {
+    guestResult.socket.emit('chat:send', { text: `Message ${index}` });
+  }
+  const rateLimitError = waitForEvent(guestResult.socket, 'chat:error');
+  guestResult.socket.emit('chat:send', { text: 'Too many messages' });
+  assert.match((await rateLimitError).message, /too quickly/i);
+
   const addedToGuest = waitForEvent(guestResult.socket, 'playback:update', (update) => (
     update.action === 'playlist-add'
   ));
@@ -232,6 +277,155 @@ test('real-time rooms authorize participants and synchronize playback and presen
   const rejected = waitForEvent(rejectedHost, 'connect_error');
   rejectedHost.connect();
   assert.match((await rejected).message, /join this room/i);
+});
+
+test('bathroom break requires unanimous approval from other participants and can only be ended by its requester', async (t) => {
+  const roomCode = 'BREAK001';
+  const hostToken = 'host-secret-for-bathroom-test';
+  const room = {
+    room_code: roomCode,
+    name: 'Bathroom vote test',
+    visibility: 'public',
+    host_name: 'Room host',
+    host_token_hash: await bcrypt.hash(hostToken, 4),
+    max_participants: 5,
+    playback_control: 'host',
+    is_locked: true,
+    source_type: 'link',
+    source_url: null,
+    playback_state: null,
+  };
+  const app = express();
+  const sessionMiddleware = session({
+    secret: 'bathroom-test-session-secret',
+    resave: false,
+    saveUninitialized: false,
+  });
+  app.use(sessionMiddleware);
+  app.get('/test-join/:participantId', (req, res) => {
+    req.session.roomJoins = {
+      [roomCode]: {
+        participantId: req.params.participantId,
+        displayName: `Guest ${req.params.participantId}`,
+      },
+    };
+    res.sendStatus(200);
+  });
+
+  const server = http.createServer(app);
+  const ioServer = new Server(server, { cors: { origin: '*' } });
+  ioServer.engine.use(sessionMiddleware);
+  installRoomRealtime(ioServer, {
+    getRoomByCode: async (code) => (code === roomCode ? room : null),
+    getRoomParticipantById: async () => null,
+    getRoomHostParticipantId: async () => undefined,
+    activateRoomParticipant: async () => ({ status: 'active' }),
+    setRoomParticipantActive: async () => {},
+    updateRoomPlaybackState: async (_code, state) => {
+      room.playback_state = state;
+    },
+    updateRoomControls: async () => {},
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const sockets = [];
+  t.after(async () => {
+    for (const socket of sockets) socket.disconnect();
+    await new Promise((resolve) => ioServer.close(resolve));
+  });
+
+  const host = connectSocket(origin, {
+    autoConnect: false,
+    auth: { roomCode, hostToken },
+    transports: ['websocket'],
+  });
+  sockets.push(host);
+  const hostJoined = waitForEvent(host, 'room:joined');
+  host.connect();
+  await hostJoined;
+
+  const guests = [];
+  for (const id of ['one', 'two', 'three', 'four']) {
+    const guest = await joinAsGuest(origin, roomCode, id, `Guest ${id}`);
+    guests.push(guest.socket);
+    sockets.push(guest.socket);
+    await guest.joined;
+  }
+
+  const allParticipants = [host, ...guests];
+  const requestUpdates = allParticipants.map((socket) => waitForEvent(
+    socket,
+    'bathroom:state',
+    (state) => Boolean(state.pendingRequest),
+  ));
+  guests[0].emit('bathroom:request');
+  const pendingStates = await Promise.all(requestUpdates);
+  let pending = pendingStates[0].pendingRequest;
+  assert.equal(pending.eligibleVoterIds.length, 4);
+  assert.equal(pending.votesRequired, 4);
+
+  const voteAndWait = async (socket, vote, expectedVotes, predicate) => {
+    const update = waitForEvent(
+      guests[0],
+      'bathroom:state',
+      (state) => (predicate
+        ? predicate(state)
+        : state.pendingRequest?.votes.length === expectedVotes),
+    );
+    socket.emit('bathroom:vote', { requestId: pending.requestId, vote });
+    return update;
+  };
+  await voteAndWait(host, 'approve', 1);
+  await voteAndWait(guests[1], 'approve', 2);
+  await voteAndWait(guests[2], 'approve', 3);
+  const rejected = await voteAndWait(
+    guests[3],
+    'reject',
+    4,
+    (state) => state.pendingRequest === null && /not approved/i.test(state.notice || ''),
+  );
+  assert.equal(rejected.activeBreak, null);
+
+  const unanimousRequestUpdates = allParticipants.map((socket) => waitForEvent(
+    socket,
+    'bathroom:state',
+    (state) => Boolean(state.pendingRequest),
+  ));
+  guests[0].emit('bathroom:request');
+  const unanimousPending = await Promise.all(unanimousRequestUpdates);
+  pending = unanimousPending[0].pendingRequest;
+  assert.equal(pending.votesRequired, 4);
+
+  await voteAndWait(host, 'approve', 1);
+  await voteAndWait(guests[1], 'approve', 2);
+  await voteAndWait(guests[2], 'approve', 3);
+  const approvedUpdates = allParticipants.map((socket) => waitForEvent(
+    socket,
+    'bathroom:state',
+    (state) => Boolean(state.activeBreak),
+  ));
+  guests[3].emit('bathroom:vote', { requestId: pending.requestId, vote: 'approve' });
+  const approved = await Promise.all(approvedUpdates);
+  approved.forEach((state) => {
+    assert.equal(state.activeBreak.requesterId, 'one');
+    assert.equal(state.activeBreak.requesterName, 'Guest one');
+  });
+
+  const unauthorizedEnd = waitForEvent(guests[1], 'bathroom:error');
+  guests[1].emit('bathroom:end-break');
+  assert.match((await unauthorizedEnd).message, /only the participant who requested/i);
+
+  const endedUpdates = allParticipants.map((socket) => waitForEvent(
+    socket,
+    'bathroom:state',
+    (state) => state.activeBreak === null,
+  ));
+  guests[0].emit('bathroom:end-break');
+  const ended = await Promise.all(endedUpdates);
+  ended.forEach((state) => {
+    assert.match(state.notice, /break has ended/i);
+  });
 });
 
 test('initial playback state parses the room YouTube link and ignores malformed stored state', () => {

@@ -3,9 +3,9 @@
 ## Project intent
 
 Create a web application for synchronized watch parties with friends. The
-assignment describes three feature modules. This repository contains the account/authentication foundation, room creation,
-and an initial watch-room player screen. Do not assume real-time room presence,
-shared playlist state, or synchronized playback is implemented.
+assignment describes three feature modules. This repository contains the
+account/authentication foundation, room creation, a watch-room player, live room
+presence, synchronized YouTube playback, and room chat.
 
 ## Stack decision
 
@@ -61,7 +61,11 @@ ask the project owner before replacing the stack.
    join/leave notifications, connection status, and invite-link copying.
    Participant presence is tracked in server memory and mirrored in the
    `room_participants` table; active presence clears when the API restarts.
-   Multiple API instances need a shared Socket.IO adapter.
+   Multiple API instances need a shared Socket.IO adapter. The room sidebar
+   also has real-time chat: the latest 100 messages are held in memory and sent
+   to new and reconnecting room participants. Bathroom-break requests require
+   approval from every other connected participant; active breaks are in-memory
+   and can be ended by the requester.
 4. **Partial:** YouTube links can be added and embedded in the player. Other
    video sources, source preview, and broader embed diagnostics are not
    implemented.
@@ -72,8 +76,9 @@ Join-by-link, private room admission, participant tokens, and authorized lobby
 data are implemented. The frontend uses `/roomPreview/:roomCode`, `/joinRoom`,
 and `/lobby/:roomCode`; database-backed behavior still needs local manual testing.
 
-Watch history/re-hosting, chat/reactions, and scheduled parties remain out of
-scope.
+Watch history/re-hosting, reactions, and scheduled parties remain out of scope.
+Chat is ephemeral Socket.IO text messaging, not persisted in PostgreSQL; its
+history clears when the last room participant leaves or the API restarts.
 
 ### Module 3 — out of current scope
 
@@ -104,14 +109,14 @@ restarts. Do not return password hashes or session contents from API routes.
 - `frontend/src/pages/` — landing, login, register, and dashboard route screens.
 - `frontend/src/pages/RoomPlayerPage.jsx` — watch-room player, Socket.IO client,
   live participant list, synchronized YouTube playback, drift correction,
-  invite sharing, and panel collapse/fullscreen controls.
+  invite sharing, real-time chat, and panel collapse/fullscreen controls.
 - `frontend/src/utils/youtube.js` — YouTube video URL parsing and validation.
 - `frontend/src/components/` — shared auth form.
 - `frontend/src/api.js` — credentialed API helper.
 - `backend/app.js` — Express middleware and route mounting.
 - `backend/server.js` — API process startup and database readiness check.
 - `backend/realtime/roomRealtime.js` — Socket.IO room authorization, presence,
-  playlist, playback state, and sync event broadcasts.
+  chat, playlist, playback state, and sync event broadcasts.
 - `backend/config/passport.js` — Passport Local strategy and session serialization.
 - `backend/controllers/authController.js` — register, login, logout, session check.
 - `backend/routes/authRouter.js` — authentication endpoints.
@@ -163,15 +168,33 @@ The room player is at `/room/:roomCode`. Socket.IO authorizes hosts with the
 host token and guests with either their participant token or the existing
 server-side room session. Events include
 `room:joined`, `participants:update`, `participant:event`, `playback:update`,
-`playback:command`, `playlist:change`, and `room:controls`. Playback and
-playlist state is stored in the room row; live participant state is kept in
-server memory and mirrored to `room_participants` for active-count checks and
-authorized lobby responses. Disconnected participants are retained for 30
-seconds to allow reconnection.
+`playback:command`, `playlist:change`, `room:controls`, `chat:send`,
+`chat:message`, `chat:error`, `bathroom:request`, `bathroom:vote`,
+`bathroom:end-break`, `bathroom:state`, and `bathroom:error`. A bathroom break
+begins only after all other connected participants approve; only the requester
+can end an active break. Send `{ "text": "..." }` with `chat:send`; the server
+assigns sender identity from the authenticated socket and broadcasts an ID,
+display name, role, text, and timestamp. Messages must contain 1–500 trimmed
+characters; each connection is limited to five messages per five seconds. The
+latest 100 messages are included in `room:joined` and kept in process memory
+only. They are cleared when the final participant leaves or the API restarts.
+
+Playback and playlist state and distinct-video history are stored in the room
+row; live participant state is kept in server memory and mirrored to
+`room_participants` for active-count checks and authorized lobby responses.
+Disconnected participants are retained for 30 seconds to allow reconnection.
 
 Ended rooms return HTTP 410 from join, lobby, and watch-room requests, and new
 Socket.IO connections are rejected. Termination emits `room:ended` with a
-`redirectTo` path for connected clients and disconnects their sockets.
+`redirectTo` path for connected clients and disconnects their sockets. Hosts
+choose whether to save a memory before ending; declining ends the room without
+inserting a `room_memories` row. When saving, the host selects Movie or YouTube
+before termination. YouTube room memories store each distinct video ever added,
+including videos removed from the active playlist, in
+`room_memories.youtube_videos`. The idempotent database setup adds this JSONB
+column and backfills existing memories from saved room history and playlists
+when available. Videos removed before history tracking existed cannot be
+recovered. The Memory Wall is read-only.
 
 Viewers compare their position with the latest server playback timestamp and
 seek when drift exceeds 1.5 seconds. **Jump to host** requests an immediate
