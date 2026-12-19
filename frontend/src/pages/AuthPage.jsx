@@ -1,9 +1,7 @@
-import { Link, useLocation } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { AuthForm } from '../components/AuthForm.jsx';
 
 export function AuthPage({ mode }) {
-  const location = useLocation();
-  const authPath = isRegister => `/` + (isRegister ? 'register' : 'login') + location.search;
   const isRegister = mode === 'register';
   return (
     <main className="flex min-h-screen items-center justify-center px-5 py-12">
@@ -22,7 +20,7 @@ export function AuthPage({ mode }) {
           {isRegister ? 'Already have an account? ' : 'New here? '}
           <Link
             className="font-semibold text-violet-300 hover:text-violet-200"
-            to={authPath(!isRegister)}
+            to={isRegister ? '/login' : '/register'}
           >
             {isRegister ? 'Sign in' : 'Create an account'}
           </Link>

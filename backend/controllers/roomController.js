@@ -129,21 +129,128 @@ function joinFailure(res, status) {
 }
 
 function roomMemoryResponse(memory) {
-  const hasMovie = memory.movieId !== null && memory.movieId !== undefined;
+  const hasMovie = memory.mediaType !== 'youtube' && (
+    (memory.movieId !== null && memory.movieId !== undefined) ||
+    (typeof memory.movieTitle === 'string' && memory.movieTitle.trim().length > 0)
+  );
+  const hasYouTubeVideo = typeof memory.youtubeVideoId === 'string' &&
+    VIDEO_ID_PATTERN.test(memory.youtubeVideoId);
+  let storedYouTubeVideos = memory.youtubeVideos;
+  if (typeof storedYouTubeVideos === 'string') {
+    try {
+      storedYouTubeVideos = JSON.parse(storedYouTubeVideos);
+    } catch {
+      storedYouTubeVideos = [];
+    }
+  }
+  const youtubeVideos = [];
+  const seenVideoIds = new Set();
+  const videoItems = Array.isArray(storedYouTubeVideos) && storedYouTubeVideos.length > 0
+    ? storedYouTubeVideos
+    : hasYouTubeVideo
+      ? [{ videoId: memory.youtubeVideoId, title: memory.youtubeVideoTitle }]
+      : [];
+  for (const item of videoItems) {
+    if (
+      !item ||
+      typeof item.videoId !== 'string' ||
+      !VIDEO_ID_PATTERN.test(item.videoId) ||
+      seenVideoIds.has(item.videoId)
+    ) {
+      continue;
+    }
+    seenVideoIds.add(item.videoId);
+    youtubeVideos.push({
+      videoId: item.videoId,
+      title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : null,
+      url: `https://www.youtube.com/watch?v=${item.videoId}`,
+    });
+  }
   return {
     roomCode: memory.roomCode,
     roomName: memory.roomName,
     members: Array.isArray(memory.memberNames) ? memory.memberNames : [],
     endedAt: memory.endedAt,
+    mediaType: memory.mediaType ?? null,
+    youtubeVideos,
+    youtubeVideoTitle: youtubeVideos[0]?.title ?? null,
+    youtubeVideoUrl: youtubeVideos[0]?.url ?? null,
     movie: hasMovie
       ? {
-        id: memory.movieId,
+        id: memory.movieId ?? null,
         title: memory.movieTitle,
         year: memory.movieYear,
         posterPath: memory.posterPath,
       }
       : null,
   };
+}
+
+function getCurrentYouTubeVideoId(room) {
+  let playbackState = room.playback_state;
+  if (typeof playbackState === 'string') {
+    try {
+      playbackState = JSON.parse(playbackState);
+    } catch {
+      playbackState = null;
+    }
+  }
+  if (
+    typeof playbackState?.videoId === 'string' &&
+    VIDEO_ID_PATTERN.test(playbackState.videoId)
+  ) {
+    return playbackState.videoId;
+  }
+  return parseYouTubeVideoId(room.source_url);
+}
+
+function getRoomYouTubeVideoHistory(room) {
+  let playbackState = room.playback_state;
+  if (typeof playbackState === 'string') {
+    try {
+      playbackState = JSON.parse(playbackState);
+    } catch {
+      playbackState = null;
+    }
+  }
+
+  const videos = [];
+  const videoIndexes = new Map();
+  const remember = (item) => {
+    if (!item || typeof item.videoId !== 'string' || !VIDEO_ID_PATTERN.test(item.videoId)) {
+      return;
+    }
+    const title = typeof item.title === 'string' && item.title.trim()
+      ? item.title.trim().slice(0, 160)
+      : `YouTube video ${item.videoId}`;
+    const existingIndex = videoIndexes.get(item.videoId);
+    if (existingIndex === undefined) {
+      videoIndexes.set(item.videoId, videos.length);
+      videos.push({ videoId: item.videoId, title });
+    } else if (
+      videos[existingIndex].title === `YouTube video ${item.videoId}` &&
+      title !== `YouTube video ${item.videoId}`
+    ) {
+      videos[existingIndex] = { videoId: item.videoId, title };
+    }
+  };
+
+  if (Array.isArray(playbackState?.videoHistory)) {
+    playbackState.videoHistory.forEach(remember);
+  }
+  if (videos.length === 0) {
+    const sourceVideoId = parseYouTubeVideoId(room.source_url);
+    if (sourceVideoId) remember({ videoId: sourceVideoId });
+  }
+  if (Array.isArray(playbackState?.playlist)) {
+    playbackState.playlist.forEach(remember);
+  }
+  if (typeof playbackState?.videoId === 'string') {
+    remember({ videoId: playbackState.videoId });
+  }
+  const sourceVideoId = parseYouTubeVideoId(room.source_url);
+  if (sourceVideoId) remember({ videoId: sourceVideoId });
+  return videos;
 }
 
 async function isRoomMemoryMember(req, roomCode, room) {
@@ -207,7 +314,6 @@ async function createRoom(req, res, next) {
       sourceUrl: sourceType === 'link' ? (sourceUrl ?? '') : null,
       hostName: hostName.trim(),
       hostParticipantId,
-      hostPlayerId: req.isAuthenticated?.() ? req.user.id : null,
     });
 
     return res.status(201).json({ roomCode, hostToken });
@@ -282,13 +388,6 @@ async function joinRoom(req, res, next) {
   )) {
     return res.status(400).json({ message: 'Enter a valid room password.' });
   }
-  const inviteToken = req.body?.inviteToken;
-  if (inviteToken !== undefined && (
-    typeof inviteToken !== 'string' ||
-    !/^[A-Za-z0-9_-]{43}$/.test(inviteToken)
-  )) {
-    return res.status(400).json({ message: 'This room invitation is invalid.' });
-  }
 
   const roomCode = normalizeRoomCode(req.params.roomCode);
   if (!roomCode) return res.status(404).json({ message: 'This watch room could not be found.' });
@@ -325,25 +424,8 @@ async function joinRoom(req, res, next) {
       }
     }
 
-    let inviteTokenHash = null;
-    if (inviteToken) {
-      if (!req.isAuthenticated?.()) {
-        return res.status(401).json({ message: 'Sign in with the invited account to use this room invite.' });
-      }
-      inviteTokenHash = crypto.createHash('sha256').update(inviteToken).digest('hex');
-      const inviteIsValid = await db.hasValidFriendRoomInvite(
-        inviteTokenHash,
-        req.user.id,
-        roomCode,
-      );
-      if (!inviteIsValid) {
-        return res.status(401).json({ message: 'This room invitation is expired or was sent to another account.' });
-      }
-    }
-
     if (
       room.visibility === 'private' &&
-      !inviteTokenHash &&
       !(await bcrypt.compare(password ?? '', room.password_hash ?? ''))
     ) {
       return res.status(401).json({ message: 'The room password is incorrect.' });
@@ -358,12 +440,7 @@ async function joinRoom(req, res, next) {
       displayName: displayName.trim(),
       normalizedName: displayName.trim().toLowerCase(),
       tokenHash,
-      playerId: req.isAuthenticated?.() ? req.user.id : null,
-      inviteTokenHash,
     });
-    if (result.status === 'invite_invalid') {
-      return res.status(401).json({ message: 'This room invitation has already been used or expired.' });
-    }
     if (result.status !== 'created') return joinFailure(res, result.status);
 
     const join = {
@@ -478,15 +555,101 @@ async function terminateRoom(req, res, next) {
       return res.status(403).json({ message: 'Only the host can end this room.' });
     }
 
-    const result = await db.endRoom(roomCode);
+    const { addToMemory } = req.body ?? {};
+    if (typeof addToMemory !== 'boolean') {
+      return res.status(400).json({ message: 'Choose whether to add this room to the memory wall.' });
+    }
+
+    if (room.ended_at) {
+      const memoryAdded = Boolean(await db.getRoomMemory(roomCode));
+      const redirectTo = memoryAdded
+        ? `/memory-wall?room=${encodeURIComponent(roomCode)}`
+        : '/memory-wall';
+      return res.status(200).json({
+        roomCode,
+        endedAt: room.ended_at,
+        alreadyEnded: true,
+        memoryAdded,
+        redirectTo,
+      });
+    }
+
+    let memorySnapshot = null;
+    if (addToMemory) {
+      const { mediaType } = req.body;
+      if (mediaType !== 'movie' && mediaType !== 'youtube') {
+        return res.status(400).json({ message: 'Choose either a movie or a YouTube video.' });
+      }
+
+      if (mediaType === 'youtube') {
+        const videoHistory = getRoomYouTubeVideoHistory(room);
+        if (videoHistory.length === 0) {
+          return res.status(400).json({ message: 'This room has no saved YouTube video.' });
+        }
+        const youtubeVideos = await Promise.all(videoHistory.map(async (video) => {
+          const fetchedTitle = await fetchYouTubeVideoTitle(video.videoId);
+          const fallbackTitle = video.title === `YouTube video ${video.videoId}`
+            ? null
+            : video.title;
+          return {
+            videoId: video.videoId,
+            title: fetchedTitle || fallbackTitle,
+          };
+        }));
+        memorySnapshot = {
+          mediaType,
+          youtubeVideos,
+          youtubeVideoId: youtubeVideos[0].videoId,
+          youtubeVideoTitle: youtubeVideos[0].title,
+          movieId: null,
+          movieTitle: null,
+          movieYear: null,
+          posterPath: null,
+        };
+      } else {
+        const hasMovieId = Object.hasOwn(req.body, 'movieId');
+        const hasMovieTitle = Object.hasOwn(req.body, 'movieTitle');
+        const movieId = req.body.movieId;
+        const movieTitle = req.body.movieTitle;
+        if (hasMovieId === hasMovieTitle || (hasMovieId
+          ? !Number.isSafeInteger(movieId) || movieId <= 0
+          : typeof movieTitle !== 'string' ||
+            movieTitle.trim().length === 0 ||
+            movieTitle.trim().length > 100 ||
+            /[\u0000-\u001f\u007f]/.test(movieTitle))) {
+          return res.status(400).json({ message: 'Choose a movie result or enter a valid movie title.' });
+        }
+        const movie = hasMovieId
+          ? await tmdb.getMovieById(movieId)
+          : { id: null, title: movieTitle.trim(), year: null, posterPath: null };
+        memorySnapshot = {
+          mediaType,
+          movieId: movie.id,
+          movieTitle: movie.title,
+          movieYear: movie.year,
+          posterPath: movie.posterPath,
+          youtubeVideos: [],
+          youtubeVideoId: null,
+          youtubeVideoTitle: null,
+        };
+      }
+    }
+
+    const result = await db.endRoom(roomCode, memorySnapshot);
     if (result.status === 'not_found') {
       return res.status(404).json({ message: 'This watch room could not be found.' });
     }
+    const memoryAdded = result.status === 'ended'
+      ? Boolean(memorySnapshot)
+      : Boolean(await db.getRoomMemory(roomCode));
+    const redirectTo = memoryAdded
+      ? `/memory-wall?room=${encodeURIComponent(roomCode)}`
+      : '/memory-wall';
     if (result.status === 'ended') {
       const io = req.app.get('io');
       io.to(roomCode).emit('room:ended', {
         roomCode,
-        redirectTo: `/memory-wall?room=${encodeURIComponent(roomCode)}`,
+        redirectTo,
       });
       io.in(roomCode).disconnectSockets(true);
     }
@@ -495,9 +658,11 @@ async function terminateRoom(req, res, next) {
       roomCode,
       endedAt: result.room.ended_at,
       alreadyEnded: result.status === 'already_ended',
+      memoryAdded,
+      redirectTo,
     });
   } catch (error) {
-    return next(error);
+    return handleTmdbError(error, res, next);
   }
 }
 
@@ -519,15 +684,19 @@ async function getRoomMemory(req, res, next) {
   try {
     const room = await db.getRoomByCode(roomCode);
     if (!room) return res.status(404).json({ message: 'This room memory could not be found.' });
-    const canEdit = await isRoomMemoryMember(req, roomCode, room);
-    if (room.visibility === 'private' && !canEdit) {
+    const canEdit = await isHostRoom(req, room);
+    const canRead = canEdit || await isRoomMemoryMember(req, roomCode, room);
+    if (room.visibility === 'private' && !canRead) {
       return res.status(403).json({ message: 'You do not have access to this room memory.' });
     }
 
     const memory = await db.getRoomMemory(roomCode);
     if (!memory) return res.status(404).json({ message: 'This room memory could not be found.' });
     return res.status(200).json({
-      memory: roomMemoryResponse(memory),
+      memory: roomMemoryResponse({
+        ...memory,
+        youtubeVideoId: memory.youtubeVideoId || getCurrentYouTubeVideoId(room),
+      }),
       canEdit,
     });
   } catch (error) {
@@ -589,6 +758,58 @@ async function addRoomMemoryComment(req, res, next) {
   }
 }
 
+async function setRoomMemoryMediaType(req, res, next) {
+  const roomCode = normalizeRoomCode(req.params.roomCode);
+  if (!roomCode) return res.status(404).json({ message: 'This room memory could not be found.' });
+  const mediaType = req.body?.mediaType;
+  if (mediaType !== 'movie' && mediaType !== 'youtube') {
+    return res.status(400).json({ message: 'Choose either a movie or a YouTube video.' });
+  }
+
+  try {
+    const room = await db.getRoomByCode(roomCode);
+    if (!room) return res.status(404).json({ message: 'This room memory could not be found.' });
+    if (!(await isHostRoom(req, room))) {
+      return res.status(403).json({ message: 'Only the host can update this room memory.' });
+    }
+
+    const memory = await db.getRoomMemory(roomCode);
+    if (!memory) return res.status(404).json({ message: 'This room memory could not be found.' });
+
+    const youtubeVideoId = memory.youtubeVideoId || getCurrentYouTubeVideoId(room);
+    let youtubeVideoTitle = null;
+    if (mediaType === 'youtube') {
+      if (
+        typeof youtubeVideoId !== 'string' ||
+        !VIDEO_ID_PATTERN.test(youtubeVideoId)
+      ) {
+        return res.status(400).json({ message: 'This room has no saved YouTube video.' });
+      }
+      youtubeVideoTitle = memory.youtubeVideoTitle ||
+        await fetchYouTubeVideoTitle(youtubeVideoId);
+    }
+
+    const updated = await db.setRoomMemoryMediaType(
+      roomCode,
+      mediaType,
+      youtubeVideoId,
+      youtubeVideoTitle,
+    );
+    if (!updated) return res.status(404).json({ message: 'This room memory could not be found.' });
+
+    return res.status(200).json({
+      memory: roomMemoryResponse({
+        ...memory,
+        mediaType,
+        youtubeVideoId,
+        youtubeVideoTitle,
+      }),
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 function handleTmdbError(error, res, next) {
   if (error instanceof tmdb.TmdbError) {
     return res.status(error.status).json({ message: error.message });
@@ -616,20 +837,30 @@ async function setRoomMemoryMovie(req, res, next) {
   const roomCode = normalizeRoomCode(req.params.roomCode);
   if (!roomCode) return res.status(404).json({ message: 'This room memory could not be found.' });
   const movieId = req.body?.movieId;
-  if (!Number.isSafeInteger(movieId) || movieId <= 0) {
-    return res.status(400).json({ message: 'Choose a valid movie from the search results.' });
+  const hasManualTitle = Object.hasOwn(req.body ?? {}, 'movieTitle');
+  const hasMovieId = Object.hasOwn(req.body ?? {}, 'movieId');
+  const movieTitle = req.body?.movieTitle;
+  if (hasManualTitle === hasMovieId || (hasManualTitle
+    ? typeof movieTitle !== 'string' ||
+      movieTitle.trim().length === 0 ||
+      movieTitle.trim().length > 100 ||
+      /[\u0000-\u001f\u007f]/.test(movieTitle)
+    : !Number.isSafeInteger(movieId) || movieId <= 0)) {
+    return res.status(400).json({ message: 'Choose a movie result or enter a valid movie title.' });
   }
 
   try {
     const room = await db.getRoomByCode(roomCode);
     if (!room) return res.status(404).json({ message: 'This room memory could not be found.' });
-    if (!(await isRoomMemoryMember(req, roomCode, room))) {
-      return res.status(403).json({ message: 'Only a room member can choose its movie.' });
+    if (!(await isHostRoom(req, room))) {
+      return res.status(403).json({ message: 'Only the host can update this room memory.' });
     }
 
     const memory = await db.getRoomMemory(roomCode);
     if (!memory) return res.status(404).json({ message: 'This room memory could not be found.' });
-    const movie = await tmdb.getMovieById(movieId);
+    const movie = hasManualTitle
+      ? { id: null, title: movieTitle.trim(), year: null, posterPath: null }
+      : await tmdb.getMovieById(movieId);
     const updated = await db.setRoomMemoryMovie(roomCode, movie);
     if (!updated) return res.status(404).json({ message: 'This room memory could not be found.' });
     return res.status(200).json({ movie });
@@ -679,5 +910,6 @@ module.exports = {
   roomResponse,
   setAdmissionLock,
   setRoomMemoryMovie,
+  setRoomMemoryMediaType,
   terminateRoom,
 };

@@ -1,10 +1,9 @@
 import { useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { apiRequest } from '../api.js';
 
 export function AuthForm({ mode }) {
   const navigate = useNavigate();
-  const location = useLocation();
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -19,11 +18,7 @@ export function AuthForm({ mode }) {
         method: 'POST',
         body: JSON.stringify(body),
       });
-      const returnTo = new URLSearchParams(location.search).get('next');
-      const safeReturnTo = returnTo?.startsWith('/') && !returnTo.startsWith('//')
-        ? returnTo
-        : '/dashboard';
-      navigate(safeReturnTo, { replace: true });
+      navigate('/dashboard', { replace: true });
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Unable to sign in.');
     } finally {

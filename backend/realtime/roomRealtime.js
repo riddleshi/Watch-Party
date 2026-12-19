@@ -56,14 +56,55 @@ function initialPlaybackState(room) {
     playlist.unshift({ videoId, title: `YouTube video ${videoId}` });
   }
 
+  let videoHistory = [];
+  const rememberVideo = (item) => {
+    if (!item || typeof item.videoId !== 'string' || !VIDEO_ID_PATTERN.test(item.videoId)) {
+      return;
+    }
+    const title = typeof item.title === 'string' && item.title.trim()
+      ? item.title.trim().slice(0, 160)
+      : `YouTube video ${item.videoId}`;
+    const existingIndex = videoHistory.findIndex((video) => video.videoId === item.videoId);
+    if (existingIndex === -1) {
+      videoHistory.push({ videoId: item.videoId, title });
+    } else if (
+      videoHistory[existingIndex].title === `YouTube video ${item.videoId}` &&
+      title !== `YouTube video ${item.videoId}`
+    ) {
+      videoHistory[existingIndex] = { videoId: item.videoId, title };
+    }
+  };
+  if (Array.isArray(state?.videoHistory)) {
+    state.videoHistory.forEach(rememberVideo);
+  }
+  if (videoHistory.length === 0 && initialVideoId) {
+    rememberVideo({ videoId: initialVideoId });
+  }
+  playlist.forEach(rememberVideo);
+  if (videoId) rememberVideo({ videoId });
+  if (initialVideoId) rememberVideo({ videoId: initialVideoId });
+
   return {
     videoId,
     position: Number.isFinite(state?.position) && state.position >= 0 ? state.position : 0,
     isPlaying: Boolean(state?.isPlaying),
     updatedAt: Number.isFinite(state?.updatedAt) ? state.updatedAt : Date.now(),
     playlist,
+    videoHistory,
     controlsLocked: Boolean(room.is_locked || room.playback_control === 'host'),
   };
+}
+
+function appendVideoHistory(history, item) {
+  const existingIndex = history.findIndex((video) => video.videoId === item.videoId);
+  if (existingIndex === -1) return [...history, item];
+  if (
+    history[existingIndex].title === `YouTube video ${item.videoId}` &&
+    item.title !== `YouTube video ${item.videoId}`
+  ) {
+    return history.map((video, index) => (index === existingIndex ? item : video));
+  }
+  return history;
 }
 
 function listParticipants(roomCode) {
@@ -196,7 +237,6 @@ function installRoomRealtime(io, dependencies = {}) {
   const getRoomHostParticipantId = dependencies.getRoomHostParticipantId ?? db.getRoomHostParticipantId;
   const activateRoomParticipant = dependencies.activateRoomParticipant ?? db.activateRoomParticipant;
   const setRoomParticipantActive = dependencies.setRoomParticipantActive ?? db.setRoomParticipantActive;
-  const setRoomParticipantOnline = dependencies.setRoomParticipantOnline ?? db.setRoomParticipantOnline;
   const updateRoomPlaybackState = dependencies.updateRoomPlaybackState ?? db.updateRoomPlaybackState;
   const updateRoomControls = dependencies.updateRoomControls ?? db.updateRoomControls;
 
@@ -312,9 +352,6 @@ function installRoomRealtime(io, dependencies = {}) {
       setRoomParticipantActive(roomCode, databaseParticipantId, true).catch((error) => {
         sendRoomError(socket, error, 'Could not register your room presence.');
         socket.disconnect(true);
-      });
-      setRoomParticipantOnline(roomCode, databaseParticipantId, true).catch((error) => {
-        sendRoomError(socket, error, 'Could not update your online status.');
       });
     }
 
@@ -540,6 +577,7 @@ function installRoomRealtime(io, dependencies = {}) {
             isPlaying: nextState.isPlaying,
             updatedAt: nextState.updatedAt,
             playlist: nextState.playlist,
+            videoHistory: nextState.videoHistory,
           });
           roomPlaybackStates.set(roomCode, nextState);
           io.to(roomCode).emit('playback:update', {
@@ -567,6 +605,7 @@ function installRoomRealtime(io, dependencies = {}) {
           let videoId = current.videoId;
           let position = current.position;
           let isPlaying = current.isPlaying;
+          let videoHistory = current.videoHistory;
 
           if (change.type === 'add') {
             if (
@@ -584,10 +623,12 @@ function installRoomRealtime(io, dependencies = {}) {
               socket.emit('room:error', { message: 'The playlist is full.' });
               return;
             }
-            playlist = [...playlist, {
+            const addedVideo = {
               videoId: change.videoId,
               title: change.title.trim(),
-            }];
+            };
+            playlist = [...playlist, addedVideo];
+            videoHistory = appendVideoHistory(videoHistory, addedVideo);
             if (!videoId) videoId = change.videoId;
           } else if (change.type === 'remove') {
             if (!playlist.some((item) => item.videoId === change.videoId)) return;
@@ -605,6 +646,7 @@ function installRoomRealtime(io, dependencies = {}) {
           const nextState = {
             ...current,
             playlist,
+            videoHistory,
             videoId,
             position,
             isPlaying,
@@ -616,6 +658,7 @@ function installRoomRealtime(io, dependencies = {}) {
             isPlaying: nextState.isPlaying,
             updatedAt: nextState.updatedAt,
             playlist: nextState.playlist,
+            videoHistory: nextState.videoHistory,
           });
           roomPlaybackStates.set(roomCode, nextState);
           io.to(roomCode).emit('playback:update', {
@@ -699,7 +742,6 @@ function installRoomRealtime(io, dependencies = {}) {
       if (databaseParticipantId) {
         try {
           await setRoomParticipantActive(roomCode, databaseParticipantId, false);
-          await setRoomParticipantOnline(roomCode, databaseParticipantId, false);
         } catch (error) {
           sendRoomError(socket, error, 'Could not update your room presence.');
           if (typeof acknowledge === 'function') acknowledge({ ok: false });
@@ -724,10 +766,7 @@ function installRoomRealtime(io, dependencies = {}) {
         participants.delete(participantId);
         reconcileBathroomDeparture(io, roomCode, participantId);
         if (databaseParticipantId) {
-          Promise.all([
-            setRoomParticipantActive(roomCode, databaseParticipantId, false),
-            setRoomParticipantOnline(roomCode, databaseParticipantId, false),
-          ]).catch((error) => {
+          setRoomParticipantActive(roomCode, databaseParticipantId, false).catch((error) => {
             sendRoomError(socket, error, 'Could not update your room presence.');
           });
         }

@@ -34,8 +34,6 @@ function AccountFrame({ children, screen, user, onSignOut, error }) {
         <nav aria-label="Account navigation" className="home-nav account-header-nav">
           <Link to="/">Home</Link>
           <Link aria-current={screen === 'profile' || screen === 'avatar' ? 'page' : undefined} to="/dashboard/profile">Profile</Link>
-          <Link aria-current={screen === 'friends' ? 'page' : undefined} to="/dashboard/friends">Friends</Link>
-          <Link aria-current={screen === 'history' ? 'page' : undefined} to="/dashboard/history">History</Link>
           <Link aria-current={screen === 'security' ? 'page' : undefined} to="/dashboard/security">Security</Link>
           <button className="account-signout-pill" onClick={onSignOut} type="button">Sign out</button>
         </nav>
@@ -402,290 +400,6 @@ function AvatarCropScreen({ user, imageUrl, onChooseImage, onSave, onCancel }) {
   );
 }
 
-function FriendsScreen({ user }) {
-  const [query, setQuery] = useState('');
-  const [searchResults, setSearchResults] = useState([]);
-  const [friends, setFriends] = useState([]);
-  const [requests, setRequests] = useState([]);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-
-  async function refreshFriends() {
-    const result = await apiRequest('/friends');
-    setFriends(result.friends);
-    setRequests(result.requests);
-  }
-
-  useEffect(() => {
-    refreshFriends().catch((requestError) => setError(requestError.message));
-    const refreshTimer = window.setInterval(() => {
-      refreshFriends().catch((requestError) => setError(requestError.message));
-    }, 10000);
-    return () => window.clearInterval(refreshTimer);
-  }, []);
-
-  useEffect(() => {
-    const term = query.trim();
-    if (term.length < 2) {
-      setSearchResults([]);
-      return undefined;
-    }
-    const controller = new AbortController();
-    apiRequest(`/users/search?q=${encodeURIComponent(term)}`, { signal: controller.signal })
-      .then((result) => setSearchResults(result.users))
-      .catch((requestError) => {
-        if (!controller.signal.aborted) setError(requestError.message);
-      });
-    return () => controller.abort();
-  }, [query]);
-
-  async function sendRequest(recipientId) {
-    setError('');
-    setMessage('');
-    try {
-      await apiRequest('/friends/request', {
-        method: 'POST',
-        body: JSON.stringify({ recipientId }),
-      });
-      setMessage('Friend request sent.');
-      await refreshFriends();
-    } catch (requestError) {
-      setError(requestError.message);
-    }
-  }
-
-  async function respondRequest(requestId, action) {
-    setError('');
-    setMessage('');
-    try {
-      await apiRequest(`/friends/request/${requestId}/${action}`, { method: 'POST' });
-      setMessage(action === 'accept' ? 'Friend request accepted.' : 'Friend request declined.');
-      await refreshFriends();
-    } catch (requestError) {
-      setError(requestError.message);
-    }
-  }
-
-  const oneSignalAppId = import.meta.env.VITE_ONESIGNAL_APP_ID;
-  const [oneSignal, setOneSignal] = useState(null);
-  const [pushStatus, setPushStatus] = useState('');
-  const [pushError, setPushError] = useState('');
-
-  useEffect(() => {
-    let active = true;
-    if (!oneSignalAppId) return undefined;
-    import('../utils/oneSignal.js')
-      .then(({ initializeOneSignal }) => initializeOneSignal(oneSignalAppId, user.id))
-      .then((sdk) => {
-        if (active) setOneSignal(sdk);
-      })
-      .catch((requestError) => {
-        if (active) setPushError(requestError.message || 'Push notifications could not be initialized.');
-      });
-    return () => { active = false; };
-  }, [oneSignalAppId, user.id]);
-
-  function enablePushNotifications() {
-    setPushError('');
-    if (!oneSignal) {
-      setPushError(oneSignalAppId
-        ? 'Push notifications are still initializing. Please try again.'
-        : 'Push notifications need VITE_ONESIGNAL_APP_ID configured in frontend/.env.');
-      return;
-    }
-    const permissionRequest = oneSignal.Notifications.requestPermission();
-    permissionRequest
-      .then((granted) => {
-        setPushStatus(granted
-          ? 'Notifications enabled on this device.'
-          : 'Notification permission was not granted.');
-      })
-      .catch((requestError) => {
-        setPushError(requestError.message || 'Could not request notification permission.');
-      });
-  }
-
-  async function inviteFriend(friendId) {
-    const roomCode = window.prompt('Enter the room code to invite this friend:');
-    if (!roomCode) return;
-    setError('');
-    setMessage('');
-    try {
-      const result = await apiRequest(`/friends/${friendId}/room-invite`, {
-        method: 'POST',
-        body: JSON.stringify({ roomCode }),
-      });
-      setMessage(result.recipients === 0
-        ? 'OneSignal accepted the invite, but this friend has no subscribed device yet.'
-        : 'Push invite accepted by OneSignal.');
-    } catch (requestError) {
-      setError(requestError.message);
-    }
-  }
-
-  return (
-    <>
-      <PageHeading eyebrow="SOCIAL / FRIENDS" title="Friends" description="Find people, manage requests, and invite friends to a room." />
-      {error && <p className="account-inline-message account-inline-error" role="alert">{error}</p>}
-      {message && <p className="account-inline-message account-inline-success" role="status">{message}</p>}
-      <section className="account-social-panel">
-        <div className="account-panel-heading">
-          <div><p className="account-panel-kicker">PUSH INVITES</p><h2>Notifications on this device</h2></div>
-          <button className="account-button account-button-dark" disabled={!oneSignal} onClick={enablePushNotifications} type="button">
-            Enable notifications
-          </button>
-        </div>
-        {pushError && <p className="account-inline-message account-inline-error" role="alert">{pushError}</p>}
-        {pushStatus && <p className="account-inline-message account-inline-success" role="status">{pushStatus}</p>}
-        {!oneSignalAppId && <p className="account-field-hint">Configure the public OneSignal App ID in frontend/.env to enable web push.</p>}
-      </section>
-      <section className="account-social-panel">
-        <label className="account-field">
-          <span>Search users</span>
-          <input onChange={(event) => setQuery(event.target.value)} placeholder="Username or email" value={query} />
-        </label>
-        {searchResults.length > 0 && (
-          <div className="account-social-list">
-            {searchResults.map((person) => (
-              <article className="account-social-row" key={person.id}>
-                <Avatar size="regular" user={{ displayName: person.displayName, avatarUrl: person.avatarUrl }} />
-                <div><strong>{person.displayName}</strong><span>@{person.username}</span></div>
-                <button className="account-button account-button-outline" onClick={() => sendRequest(person.id)} type="button">Add friend</button>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-      <section className="account-social-panel">
-        <div className="account-panel-heading"><div><p className="account-panel-kicker">REQUESTS</p><h2>Friend requests</h2></div></div>
-        {requests.length ? requests.map((request) => (
-          <article className="account-social-row" key={request.id}>
-            <Avatar size="regular" user={{ displayName: request.displayName, avatarUrl: request.avatarUrl }} />
-            <div><strong>{request.displayName}</strong><span>{request.direction === 'incoming' ? 'Incoming request' : 'Request sent'}</span></div>
-            {request.direction === 'incoming' ? (
-              <div className="account-social-actions">
-                <button className="account-button account-button-dark" onClick={() => respondRequest(request.id, 'accept')} type="button">Accept</button>
-                <button className="account-button account-button-outline" onClick={() => respondRequest(request.id, 'decline')} type="button">Decline</button>
-              </div>
-            ) : <span className="account-status-pill">Pending</span>}
-          </article>
-        )) : <p className="account-empty-sessions">No pending friend requests.</p>}
-      </section>
-      <section className="account-social-panel">
-        <div className="account-panel-heading"><div><p className="account-panel-kicker">FRIENDS</p><h2>Your friends</h2></div></div>
-        {friends.length ? friends.map((friend) => (
-          <article className="account-social-row" key={friend.id}>
-            <Avatar size="regular" user={{ displayName: friend.displayName, avatarUrl: friend.avatarUrl }} />
-            <div><strong>{friend.displayName}</strong><span>{friend.online ? 'Online' : 'Offline'}</span></div>
-            <button className="account-button account-button-outline" onClick={() => inviteFriend(friend.id)} type="button">Invite to room</button>
-          </article>
-        )) : <p className="account-empty-sessions">No friends added yet.</p>}
-      </section>
-    </>
-  );
-}
-
-function formatDuration(seconds) {
-  const safeSeconds = Number.isFinite(Number(seconds)) ? Math.max(0, Number(seconds)) : 0;
-  const hours = Math.floor(safeSeconds / 3600);
-  const minutes = Math.floor((safeSeconds % 3600) / 60);
-  return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
-}
-
-function HistoryScreen({ user }) {
-  const navigate = useNavigate();
-  const [history, setHistory] = useState([]);
-  const [query, setQuery] = useState('');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [error, setError] = useState('');
-  const [expandedParty, setExpandedParty] = useState(null);
-  const [partyDetails, setPartyDetails] = useState({});
-
-  useEffect(() => {
-    const params = new URLSearchParams();
-    if (query.trim()) params.set('query', query.trim());
-    if (from) params.set('from', from);
-    if (to) params.set('to', to);
-    apiRequest(`/history${params.size ? `?${params}` : ''}`)
-      .then((result) => setHistory(result.history))
-      .catch((requestError) => setError(requestError.message));
-  }, [query, from, to]);
-
-  function rehost(party) {
-    navigate('/create-room', {
-      state: {
-        settings: {
-          name: party.roomName,
-          description: '',
-          visibility: 'public',
-          password: '',
-          maxParticipants: '10',
-          playbackControl: 'host',
-          hostName: user.displayName || user.username,
-        },
-        source: party.videoUrl
-          ? { sourceType: 'link', sourceUrl: party.videoUrl }
-          : null,
-      },
-    });
-  }
-
-  async function toggleDetails(roomCode) {
-    if (expandedParty === roomCode) {
-      setExpandedParty(null);
-      return;
-    }
-    setExpandedParty(roomCode);
-    if (partyDetails[roomCode]) return;
-    try {
-      const { party } = await apiRequest(`/history/${encodeURIComponent(roomCode)}`);
-      setPartyDetails((current) => ({ ...current, [roomCode]: party }));
-    } catch (requestError) {
-      setError(requestError.message);
-    }
-  }
-
-  return (
-    <>
-      <PageHeading eyebrow="MEMORIES / HISTORY" title="Watch Party History" description="Browse past parties and re-host one in a new room." />
-      {error && <p className="account-inline-message account-inline-error" role="alert">{error}</p>}
-      <section className="account-history-filter">
-        <label className="account-field"><span>Search</span><input onChange={(event) => setQuery(event.target.value)} placeholder="Room or video" value={query} /></label>
-        <label className="account-field"><span>From</span><input onChange={(event) => setFrom(event.target.value)} type="date" value={from} /></label>
-        <label className="account-field"><span>To</span><input onChange={(event) => setTo(event.target.value)} type="date" value={to} /></label>
-      </section>
-      <section className="account-history-list">
-        {history.map((party) => (
-          <article className="account-history-card" key={party.roomCode}>
-            <div>
-              <p className="account-panel-kicker">{party.endedAt ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(party.endedAt)) : 'Past party'}</p>
-              <h2>{party.roomName}</h2>
-              <p>{party.videoUrl || 'Video source not recorded'} • {formatDuration(party.durationSeconds)}</p>
-              <span>{Array.isArray(party.participants) ? party.participants.join(', ') : 'No participants recorded'}</span>
-              <button className="account-text-link" onClick={() => toggleDetails(party.roomCode)} type="button">
-                {expandedParty === party.roomCode ? 'Hide details' : 'View party details'}
-              </button>
-              {expandedParty === party.roomCode && (
-                <div className="account-history-details">
-                  <p><strong>Party code:</strong> {party.roomCode}</p>
-                  <p><strong>Video:</strong> {partyDetails[party.roomCode]?.videoTitle || party.videoTitle || 'Title not recorded'}</p>
-                  <p><strong>Source:</strong> {partyDetails[party.roomCode]?.videoUrl || party.videoUrl || 'Not recorded'}</p>
-                  <p><strong>Participants:</strong> {Array.isArray(partyDetails[party.roomCode]?.participants || party.participants)
-                    ? (partyDetails[party.roomCode]?.participants || party.participants).join(', ')
-                    : 'Not recorded'}</p>
-                </div>
-              )}
-            </div>
-            <button className="account-button account-button-dark" onClick={() => rehost(party)} type="button">Re-host this party</button>
-          </article>
-        ))}
-        {!history.length && !error && <p className="account-empty-sessions">No watch parties match these filters.</p>}
-      </section>
-    </>
-  );
-}
-
 export function PersonalDashboardPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -698,8 +412,6 @@ export function PersonalDashboardPage() {
   const [loading, setLoading] = useState(true);
   const screen = location.pathname.endsWith('/profile') ? 'profile'
     : location.pathname.endsWith('/security') ? 'security'
-      : location.pathname.endsWith('/friends') ? 'friends'
-      : location.pathname.endsWith('/history') ? 'history'
       : location.pathname.endsWith('/avatar') ? 'avatar' : 'dashboard';
 
   useEffect(() => {
@@ -756,8 +468,6 @@ export function PersonalDashboardPage() {
   async function signOut() {
     setError('');
     try {
-      const { logoutOneSignal } = await import('../utils/oneSignal.js');
-      await logoutOneSignal();
       await apiRequest('/logout', { method: 'POST' });
       navigate('/login', { replace: true });
     } catch (requestError) {
@@ -803,8 +513,6 @@ export function PersonalDashboardPage() {
       <input accept="image/*" className="account-file-input" onChange={(event) => selectImage(event.target.files?.[0])} ref={fileInputRef} type="file" />
       {screen === 'dashboard' && <OverviewScreen user={user} />}
       {screen === 'profile' && <ProfileScreen onChooseAvatar={() => fileInputRef.current?.click()} onUserUpdated={setUser} user={user} />}
-      {screen === 'friends' && <FriendsScreen user={user} />}
-      {screen === 'history' && <HistoryScreen user={user} />}
       {screen === 'security' && <SecurityScreen onRefreshSessions={refreshSessions} onRevokeOthers={revokeOtherSessions} onRevokeSession={revokeSession} sessions={sessions} sessionsError={sessionsError} />}
       {screen === 'avatar' && <AvatarCropScreen imageUrl={imageUrl} onCancel={() => { if (imageUrl.startsWith('blob:')) URL.revokeObjectURL(imageUrl); setImageUrl(''); navigate('/dashboard/profile'); }} onChooseImage={() => fileInputRef.current?.click()} onSave={saveAvatar} user={user} />}
     </AccountFrame>

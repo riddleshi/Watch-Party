@@ -88,9 +88,7 @@ function MemoryMoviePicker({ roomCode, onMovieSelected }) {
     <div className="memory-wall-movie-picker">
       <h3>What did you watch?</h3>
       <form className="memory-wall-search-form" onSubmit={searchMovies}>
-        <label htmlFor="memory-movie-search">
-          Search movies
-        </label>
+        <label htmlFor="memory-movie-search">Search movies</label>
         <input
           autoComplete="off"
           id="memory-movie-search"
@@ -273,6 +271,15 @@ function MemoryComments({ roomCode, roomName }) {
 
 function MemoryCard({ memory, highlighted = false, children }) {
   const posterUrl = getPosterUrl(memory.movie?.posterPath);
+  const youtubeVideos = Array.isArray(memory.youtubeVideos) && memory.youtubeVideos.length > 0
+    ? memory.youtubeVideos
+    : memory.youtubeVideoUrl
+      ? [{
+        videoId: memory.youtubeVideoUrl,
+        title: memory.youtubeVideoTitle,
+        url: memory.youtubeVideoUrl,
+      }]
+      : [];
 
   return (
     <article
@@ -287,7 +294,7 @@ function MemoryCard({ memory, highlighted = false, children }) {
       </header>
       <h2>{memory.roomName}</h2>
       <div className="memory-wall-members">
-        <h3>Watched with</h3>
+        <h3>Who watch-partied? </h3>
         {memory.members.length > 0 ? (
           <ul>
             {memory.members.map((name, index) => (
@@ -298,7 +305,26 @@ function MemoryCard({ memory, highlighted = false, children }) {
           <p>Member names were not recorded.</p>
         )}
       </div>
-      {memory.movie ? (
+      {memory.mediaType === 'youtube' ? (
+        <div className="memory-wall-movie">
+          <div>
+            <p className="memory-wall-movie-label">YouTube videos they watched</p>
+            {youtubeVideos.length > 0 ? (
+              <ol className="memory-wall-video-list">
+                {youtubeVideos.map((video) => (
+                  <li key={video.videoId || video.url}>
+                    <a href={video.url} rel="noreferrer" target="_blank">
+                      {video.title || video.url}
+                    </a>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="memory-wall-no-movie">No YouTube video details are available.</p>
+            )}
+          </div>
+        </div>
+      ) : memory.movie ? (
         <div className="memory-wall-movie">
           {posterUrl && (
             <img
@@ -314,7 +340,7 @@ function MemoryCard({ memory, highlighted = false, children }) {
           </div>
         </div>
       ) : (
-        <p className="memory-wall-no-movie">No movie has been added to this memory yet.</p>
+        <p className="memory-wall-no-movie">No movie or YouTube video has been added to this memory yet.</p>
       )}
       <MemoryComments roomCode={memory.roomCode} roomName={memory.roomName} />
       {children}
@@ -431,13 +457,20 @@ export function MemoryWallPage() {
                 {canEditMemory ? (
                   <MemoryMoviePicker
                     onMovieSelected={(movie) => {
-                      setHighlightedMemory((current) => current && ({ ...current, movie }));
+                      setHighlightedMemory((current) => current && ({
+                        ...current,
+                        mediaType: 'movie',
+                        movie,
+                        youtubeVideos: [],
+                        youtubeVideoTitle: null,
+                        youtubeVideoUrl: null,
+                      }));
                     }}
                     roomCode={roomCode}
                   />
                 ) : (
                   <p className="memory-wall-no-movie">
-                    Only a room member can choose a movie for this memory.
+                    Only the host can choose a movie for this memory.
                   </p>
                 )}
               </MemoryCard>
