@@ -67,7 +67,7 @@ function HomePage() {
 
   useEffect(() => {
     let active = true;
-    apiRequest('/profile')
+    apiRequest('/me')
       .then(({ authenticated }) => {
         if (active) setAuthStatus(authenticated ? 'signed-in' : 'signed-out');
       })
@@ -132,6 +132,12 @@ function HomePage() {
           <span>Join a Watch Party</span>
         </Link>
       </section>
+
+      <div className="home-memory-wall-action">
+        <Link className="home-memory-wall-button" to="/memory-wall">
+          Watch Party Memory Wall
+        </Link>
+      </div>
 
       {recentRoom && (
         <section aria-label="Recently joined room" className="home-rejoin-room">

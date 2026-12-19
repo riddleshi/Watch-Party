@@ -535,6 +535,60 @@ async function getRoomMemory(req, res, next) {
   }
 }
 
+function isValidMemoryComment(authorName, comment) {
+  return (
+    typeof authorName === 'string' &&
+    authorName.trim().length > 0 &&
+    authorName.trim().length <= 50 &&
+    !/[\u0000-\u001f\u007f]/.test(authorName) &&
+    typeof comment === 'string' &&
+    comment.trim().length > 0 &&
+    comment.trim().length <= 2000 &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(comment)
+  );
+}
+
+async function getRoomMemoryComments(req, res, next) {
+  const roomCode = normalizeRoomCode(req.params.roomCode);
+  if (!roomCode) return res.status(404).json({ message: 'This room memory could not be found.' });
+
+  try {
+    const memory = await db.getRoomMemory(roomCode);
+    if (!memory) return res.status(404).json({ message: 'This room memory could not be found.' });
+    const comments = await db.getRoomMemoryComments(roomCode);
+    return res.status(200).json({ comments });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function addRoomMemoryComment(req, res, next) {
+  const roomCode = normalizeRoomCode(req.params.roomCode);
+  if (!roomCode) return res.status(404).json({ message: 'This room memory could not be found.' });
+
+  const authorName = req.body?.authorName;
+  const comment = req.body?.comment;
+  if (!isValidMemoryComment(authorName, comment)) {
+    return res.status(400).json({
+      message: 'Enter a name of up to 50 characters and a comment of up to 2000 characters.',
+    });
+  }
+
+  try {
+    const memory = await db.getRoomMemory(roomCode);
+    if (!memory) return res.status(404).json({ message: 'This room memory could not be found.' });
+    const savedComment = await db.addRoomMemoryComment(
+      roomCode,
+      authorName.trim(),
+      comment.trim(),
+    );
+    if (!savedComment) return res.status(404).json({ message: 'This room memory could not be found.' });
+    return res.status(201).json({ comment: savedComment });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 function handleTmdbError(error, res, next) {
   if (error instanceof tmdb.TmdbError) {
     return res.status(error.status).json({ message: error.message });
@@ -611,6 +665,8 @@ module.exports = {
   getRoomLobby,
   getMemories,
   getRoomMemory,
+  getRoomMemoryComments,
+  addRoomMemoryComment,
   getRoomPreview,
   getRoomJoin,
   movieSearch,

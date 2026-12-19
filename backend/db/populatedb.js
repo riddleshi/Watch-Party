@@ -89,6 +89,17 @@ CREATE TABLE IF NOT EXISTS room_memories (
   poster_path TEXT
 );
 
+CREATE TABLE IF NOT EXISTS room_memory_comments (
+  id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  room_code VARCHAR(10) NOT NULL REFERENCES room_memories(room_code) ON DELETE CASCADE,
+  author_name VARCHAR(50) NOT NULL,
+  comment_text TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS room_memory_comments_room_created_idx
+  ON room_memory_comments (room_code, created_at, id);
+
 CREATE INDEX IF NOT EXISTS room_memories_ended_at_idx
   ON room_memories (ended_at DESC);
 

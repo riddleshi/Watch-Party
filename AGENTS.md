@@ -141,6 +141,8 @@ API base URL is `http://localhost:8080` in development:
 | `POST` | `/room/:roomCode/terminate` | Requires `X-Room-Host-Token`; ends the room, deactivates participants, and saves a memory snapshot in one transaction. Repeating the request is harmless. |
 | `GET` | `/memories` | Lists public room memories newest first; private memories are not included. |
 | `GET` | `/room/:roomCode/memory` | Returns a room memory; private rooms require the host token or a participant token. |
+| `GET` | `/room/:roomCode/comments` | Lists comments for an existing room memory. |
+| `POST` | `/room/:roomCode/comments` | Adds `{ "authorName", "comment" }` to an existing memory; author names are limited to 50 characters and comments to 2,000. |
 | `GET` | `/movieSearch?query=` | Searches TMDB and returns up to five movie results; uses `TMDB_READ_ACCESS_TOKEN` from the root `.env`. |
 | `PATCH` | `/room/:roomCode/memory/movie` | Requires a room member token and `{ "movieId" }`; looks up the movie through TMDB and saves it to the room memory. |
 | `GET` | `/room/:roomCode/preview` | Returns public room details or only private-room access details and participant count; never returns video or participant names. |

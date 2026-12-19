@@ -272,6 +272,31 @@ async function getRoomMemory(roomCode) {
   return rows[0];
 }
 
+async function getRoomMemoryComments(roomCode) {
+  const { rows } = await pool.query(
+    `SELECT id::text AS id, author_name AS "authorName",
+            comment_text AS comment, created_at AS "createdAt"
+     FROM room_memory_comments
+     WHERE room_code = $1
+     ORDER BY created_at, id`,
+    [roomCode],
+  );
+  return rows;
+}
+
+async function addRoomMemoryComment(roomCode, authorName, comment) {
+  const { rows } = await pool.query(
+    `INSERT INTO room_memory_comments (room_code, author_name, comment_text)
+     SELECT room_code, $2, $3
+     FROM room_memories
+     WHERE room_code = $1
+     RETURNING id::text AS id, author_name AS "authorName",
+               comment_text AS comment, created_at AS "createdAt"`,
+    [roomCode, authorName, comment],
+  );
+  return rows[0];
+}
+
 async function setRoomMemoryMovie(roomCode, movie) {
   const { rows } = await pool.query(
     `UPDATE room_memories
@@ -779,7 +804,9 @@ module.exports = {
   getRoomHostParticipantId,
   getPublicMemories,
   getRoomMemory,
+  getRoomMemoryComments,
   getRoomParticipantById,
+  addRoomMemoryComment,
   setRoomMemoryMovie,
   getRoomParticipants,
   getPlayerById,

@@ -152,6 +152,125 @@ function formatMemoryDate(value) {
   }).format(date);
 }
 
+function MemoryComments({ roomCode, roomName }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [comments, setComments] = useState([]);
+  const [authorName, setAuthorName] = useState('');
+  const [commentText, setCommentText] = useState('');
+  const [error, setError] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const nameInputId = `memory-comment-name-${roomCode}`;
+  const commentInputId = `memory-comment-text-${roomCode}`;
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    let active = true;
+    setError('');
+    setIsLoading(true);
+    apiRequest(`/room/${encodeURIComponent(roomCode)}/comments`)
+      .then(({ comments: roomComments }) => {
+        if (!Array.isArray(roomComments)) {
+          throw new Error('The comments response was invalid.');
+        }
+        if (active) setComments(roomComments);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message || 'Could not load comments.');
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, roomCode]);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setError('');
+    setIsSubmitting(true);
+    try {
+      const { comment } = await apiRequest(
+        `/room/${encodeURIComponent(roomCode)}/comments`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ authorName, comment: commentText }),
+        },
+      );
+      if (!comment || typeof comment.id !== 'string') {
+        throw new Error('The saved comment response was invalid.');
+      }
+      setComments((currentComments) => [...currentComments, comment]);
+      setCommentText('');
+    } catch (requestError) {
+      setError(requestError.message || 'Could not post your comment.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <section aria-label={`Comments on ${roomName}`} className="memory-wall-comments">
+      <button
+        aria-controls={`memory-comments-${roomCode}`}
+        aria-expanded={isOpen}
+        className="memory-wall-comment-toggle"
+        onClick={() => setIsOpen((current) => !current)}
+        type="button"
+      >
+        Comments on this memory
+      </button>
+      {isOpen && (
+        <div className="memory-wall-comment-panel" id={`memory-comments-${roomCode}`}>
+          <h3>Comments</h3>
+          {isLoading && <p aria-live="polite">Loading comments…</p>}
+          {error && <p className="memory-wall-error" role="alert">{error}</p>}
+          {!isLoading && !error && comments.length === 0 && (
+            <p className="memory-wall-no-movie">No comments yet. Be the first to comment.</p>
+          )}
+          {comments.length > 0 && (
+            <ul aria-live="polite" className="memory-wall-comment-list">
+              {comments.map((item) => (
+                <li className="memory-wall-comment" key={item.id}>
+                  <strong>{item.authorName}</strong>
+                  <p>{item.comment}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+          <form className="memory-wall-comment-form" onSubmit={handleSubmit}>
+            <label htmlFor={nameInputId}>Your name</label>
+            <input
+              autoComplete="name"
+              id={nameInputId}
+              maxLength={50}
+              onChange={(event) => setAuthorName(event.target.value)}
+              required
+              type="text"
+              value={authorName}
+            />
+            <label htmlFor={commentInputId}>Your comment</label>
+            <textarea
+              id={commentInputId}
+              maxLength={2000}
+              onChange={(event) => setCommentText(event.target.value)}
+              required
+              rows={3}
+              value={commentText}
+            />
+            <button disabled={isSubmitting} type="submit">
+              {isSubmitting ? 'Posting…' : 'Post comment'}
+            </button>
+          </form>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function MemoryCard({ memory, highlighted = false, children }) {
   const posterUrl = getPosterUrl(memory.movie?.posterPath);
 
@@ -197,6 +316,7 @@ function MemoryCard({ memory, highlighted = false, children }) {
       ) : (
         <p className="memory-wall-no-movie">No movie has been added to this memory yet.</p>
       )}
+      <MemoryComments roomCode={memory.roomCode} roomName={memory.roomName} />
       {children}
     </article>
   );

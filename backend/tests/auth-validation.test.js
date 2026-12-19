@@ -4,6 +4,7 @@ const bcrypt = require('bcryptjs');
 const db = require('../db/queries');
 const {
   changePassword,
+  currentUser,
   isValidAvatar,
   isValidDisplayName,
   isValidLogin,
@@ -57,6 +58,14 @@ test('login validates an email and a bounded password', () => {
   assert.equal(isValidLogin({ email: 'viewer@example.com', password: 'secret' }), true);
   assert.equal(isValidLogin({ email: 'not-an-email', password: 'secret' }), false);
   assert.equal(isValidLogin({ email: 'viewer@example.com', password: '' }), false);
+});
+
+test('current-user check returns a successful signed-out response', () => {
+  const response = createResponse();
+  currentUser({ isAuthenticated: () => false }, response);
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.payload, { authenticated: false });
 });
 
 test('profile validation accepts a display name and safe image data URLs', () => {
