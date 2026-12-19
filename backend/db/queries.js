@@ -247,7 +247,9 @@ async function getRoomMemoryComments(roomCode) {
 async function addRoomMemoryComment(roomCode, authorName, comment) {
   const { rows } = await pool.query(
     `INSERT INTO room_memory_comments (room_code, author_name, comment_text)
-     VALUES ($1, $2, $3)
+     SELECT room_code, $2, $3
+     FROM room_memories
+     WHERE room_code = $1
      RETURNING id::text AS id, author_name AS "authorName",
                comment_text AS comment, created_at AS "createdAt"`,
     [roomCode, authorName, comment],

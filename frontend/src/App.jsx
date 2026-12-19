@@ -67,7 +67,7 @@ function HomePage() {
 
   useEffect(() => {
     let active = true;
-    apiRequest('/profile')
+    apiRequest('/me')
       .then(({ authenticated }) => {
         if (active) setAuthStatus(authenticated ? 'signed-in' : 'signed-out');
       })

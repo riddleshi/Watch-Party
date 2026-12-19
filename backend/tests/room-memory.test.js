@@ -339,7 +339,7 @@ test('memory comment queries parameterize room and comment values', async (t) =>
 
   assert.match(calls[0].statement, /WHERE room_code = \$1/);
   assert.deepEqual(calls[0].values, [privateRoom.room_code]);
-  assert.match(calls[1].statement, /VALUES \(\$1, \$2, \$3\)/);
+  assert.match(calls[1].statement, /SELECT room_code, \$2, \$3/);
   assert.deepEqual(calls[1].values, [privateRoom.room_code, 'Sam', 'Nice']);
 });
 
@@ -383,6 +383,97 @@ test('public room memory can be read without a token', async (t) => {
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.canEdit, false);
   assert.equal(res.body.memory.roomCode, privateRoom.room_code);
+});
+
+test('comments can be read for an existing room memory', async (t) => {
+  const comments = [{
+    id: '1',
+    authorName: 'A viewer',
+    comment: 'Great movie night!',
+    createdAt: new Date('2026-12-18T01:00:00Z'),
+  }];
+  stubDatabase(t, {
+    getRoomMemory: async () => privateMemory,
+    getRoomMemoryComments: async () => comments,
+  });
+
+  const res = await callHandler(getRoomMemoryComments, makeRequest());
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body.comments, comments);
+});
+
+test('a commenter can add a trimmed comment to an existing memory', async (t) => {
+  let inserted;
+  stubDatabase(t, {
+    getRoomMemory: async () => privateMemory,
+    addRoomMemoryComment: async (...values) => {
+      inserted = values;
+      return {
+        id: '2',
+        authorName: values[1],
+        comment: values[2],
+        createdAt: new Date('2026-12-18T02:00:00Z'),
+      };
+    },
+  });
+
+  const res = await callHandler(addRoomMemoryComment, makeRequest({
+    body: { authorName: '  Sam  ', comment: '  Wonderful party!  ' },
+  }));
+
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(inserted, [privateRoom.room_code, 'Sam', 'Wonderful party!']);
+  assert.equal(res.body.comment.authorName, 'Sam');
+  assert.equal(res.body.comment.comment, 'Wonderful party!');
+});
+
+test('memory comment validation rejects blank and overlong entries before querying', async (t) => {
+  let databaseCalled = false;
+  stubDatabase(t, {
+    getRoomMemory: async () => {
+      databaseCalled = true;
+      return privateMemory;
+    },
+  });
+
+  const blankComment = await callHandler(addRoomMemoryComment, makeRequest({
+    body: { authorName: 'Sam', comment: '   ' },
+  }));
+  const longName = await callHandler(addRoomMemoryComment, makeRequest({
+    body: { authorName: 'S'.repeat(51), comment: 'A comment' },
+  }));
+
+  assert.equal(blankComment.statusCode, 400);
+  assert.equal(longName.statusCode, 400);
+  assert.equal(databaseCalled, false);
+});
+
+test('memory comment queries parameterize names, comments, and room codes', async (t) => {
+  const originalQuery = pool.query;
+  const calls = [];
+  pool.query = async (statement, values) => {
+    calls.push({ statement, values });
+    return {
+      rows: [{
+        id: '3',
+        authorName: 'Sam',
+        comment: 'Nice',
+        createdAt: new Date(),
+      }],
+    };
+  };
+  t.after(() => {
+    pool.query = originalQuery;
+  });
+
+  await db.getRoomMemoryComments('ROOM01');
+  await db.addRoomMemoryComment('ROOM01', 'Sam', 'Nice');
+
+  assert.match(calls[0].statement, /WHERE room_code = \$1/);
+  assert.deepEqual(calls[0].values, ['ROOM01']);
+  assert.match(calls[1].statement, /SELECT room_code, \$2, \$3/);
+  assert.deepEqual(calls[1].values, ['ROOM01', 'Sam', 'Nice']);
 });
 
 test('movie search validates the query and returns service configuration errors', async (t) => {

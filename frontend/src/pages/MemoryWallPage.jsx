@@ -22,6 +22,124 @@ function participantHeaders(roomCode) {
   return headers;
 }
 
+function MemoryMoviePicker({ roomCode, onMovieSelected }) {
+  const [query, setQuery] = useState('');
+  const [movies, setMovies] = useState([]);
+  const [searchError, setSearchError] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [saveMessage, setSaveMessage] = useState('');
+  const [isSearching, setIsSearching] = useState(false);
+  const [savingMovieId, setSavingMovieId] = useState(null);
+  const [hasSearched, setHasSearched] = useState(false);
+
+  async function searchMovies(event) {
+    event.preventDefault();
+    const searchTerm = query.trim();
+    if (!searchTerm) return;
+
+    setMovies([]);
+    setSearchError('');
+    setSaveError('');
+    setSaveMessage('');
+    setHasSearched(true);
+    setIsSearching(true);
+    try {
+      const { movies: results } = await apiRequest(
+        `/movieSearch?query=${encodeURIComponent(searchTerm)}`,
+      );
+      if (!Array.isArray(results)) {
+        throw new Error('The movie search response was invalid.');
+      }
+      setMovies(results);
+    } catch (error) {
+      setSearchError(error.message || 'Could not search for movies.');
+    } finally {
+      setIsSearching(false);
+    }
+  }
+
+  async function selectMovie(movie) {
+    setSavingMovieId(movie.id);
+    setSaveError('');
+    setSaveMessage('');
+    try {
+      const { movie: savedMovie } = await apiRequest(
+        `/room/${encodeURIComponent(roomCode)}/memory/movie`,
+        {
+          method: 'PATCH',
+          headers: participantHeaders(roomCode),
+          body: JSON.stringify({ movieId: movie.id }),
+        },
+      );
+      if (!savedMovie || savedMovie.id === undefined) {
+        throw new Error('The saved movie response was invalid.');
+      }
+      onMovieSelected(savedMovie);
+      setSaveMessage('Movie added to this memory.');
+      setMovies([]);
+    } catch (error) {
+      setSaveError(error.message || 'Could not add this movie to the memory.');
+    } finally {
+      setSavingMovieId(null);
+    }
+  }
+
+  return (
+    <div className="memory-wall-movie-picker">
+      <h3>What did you watch?</h3>
+      <form className="memory-wall-search-form" onSubmit={searchMovies}>
+        <label htmlFor="memory-movie-search">Search movies</label>
+        <input
+          autoComplete="off"
+          id="memory-movie-search"
+          maxLength={100}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setHasSearched(false);
+            setMovies([]);
+            setSearchError('');
+          }}
+          placeholder="Search movie titles"
+          required
+          value={query}
+        />
+        <button disabled={isSearching || !query.trim()} type="submit">
+          {isSearching ? 'Searching…' : 'Search'}
+        </button>
+      </form>
+      {searchError && <p className="memory-wall-error" role="alert">{searchError}</p>}
+      {saveError && <p className="memory-wall-error" role="alert">{saveError}</p>}
+      {saveMessage && <p aria-live="polite" className="memory-wall-save-message">{saveMessage}</p>}
+      {movies.length > 0 && (
+        <ul aria-label="Movie search results" aria-live="polite" className="memory-wall-search-results">
+          {movies.map((movie) => {
+            const posterUrl = getPosterUrl(movie.posterPath);
+            return (
+              <li key={movie.id}>
+                {posterUrl && <img alt="" loading="lazy" src={posterUrl} />}
+                <span>
+                  <strong>{movie.title}</strong>
+                  {movie.year && <small>{movie.year}</small>}
+                </span>
+                <button
+                  disabled={savingMovieId !== null}
+                  onClick={() => selectMovie(movie)}
+                  type="button"
+                >
+                  {savingMovieId === movie.id ? 'Saving…' : 'Select'}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {hasSearched && !isSearching && !searchError && !saveMessage && movies.length === 0 && (
+        <p className="memory-wall-search-empty">No movies found for that title.</p>
+      )}
+    </div>
+  );
+}
+
 function formatMemoryDate(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Date unavailable';
@@ -151,7 +269,7 @@ function MemoryComments({ roomCode, roomName }) {
   );
 }
 
-function MemoryCard({ memory, highlighted = false }) {
+function MemoryCard({ memory, highlighted = false, children }) {
   const posterUrl = getPosterUrl(memory.movie?.posterPath);
   const youtubeVideos = Array.isArray(memory.youtubeVideos) && memory.youtubeVideos.length > 0
     ? memory.youtubeVideos
@@ -225,6 +343,7 @@ function MemoryCard({ memory, highlighted = false }) {
         <p className="memory-wall-no-movie">No movie or YouTube video has been added to this memory yet.</p>
       )}
       <MemoryComments roomCode={memory.roomCode} roomName={memory.roomName} />
+      {children}
     </article>
   );
 }
@@ -237,6 +356,7 @@ export function MemoryWallPage() {
   const [listError, setListError] = useState('');
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [highlightedMemory, setHighlightedMemory] = useState(null);
+  const [canEditMemory, setCanEditMemory] = useState(false);
   const [highlightError, setHighlightError] = useState('');
   const [isLoadingHighlight, setIsLoadingHighlight] = useState(false);
 
@@ -264,6 +384,7 @@ export function MemoryWallPage() {
   useEffect(() => {
     if (!roomCode) {
       setHighlightedMemory(null);
+      setCanEditMemory(false);
       setHighlightError(roomCodeParam ? 'This room memory link is invalid.' : '');
       setIsLoadingHighlight(false);
       return undefined;
@@ -271,6 +392,7 @@ export function MemoryWallPage() {
 
     let active = true;
     setHighlightedMemory(null);
+    setCanEditMemory(false);
     setHighlightError('');
     setIsLoadingHighlight(true);
 
@@ -284,12 +406,13 @@ export function MemoryWallPage() {
     }
 
     apiRequest(`/room/${encodeURIComponent(roomCode)}/memory`, { headers })
-      .then(({ memory }) => {
-        if (!memory || memory.roomCode !== roomCode) {
+      .then(({ memory, canEdit }) => {
+        if (!memory || memory.roomCode !== roomCode || typeof canEdit !== 'boolean') {
           throw new Error('The room memory response was invalid.');
         }
         if (active) {
           setHighlightedMemory(memory);
+          setCanEditMemory(canEdit);
         }
       })
       .catch((error) => {
@@ -330,7 +453,27 @@ export function MemoryWallPage() {
             {isLoadingHighlight && <p aria-live="polite">Loading this room memory…</p>}
             {highlightError && <p className="memory-wall-error" role="alert">{highlightError}</p>}
             {highlightedMemory && (
-              <MemoryCard highlighted memory={highlightedMemory} />
+              <MemoryCard highlighted memory={highlightedMemory}>
+                {canEditMemory ? (
+                  <MemoryMoviePicker
+                    onMovieSelected={(movie) => {
+                      setHighlightedMemory((current) => current && ({
+                        ...current,
+                        mediaType: 'movie',
+                        movie,
+                        youtubeVideos: [],
+                        youtubeVideoTitle: null,
+                        youtubeVideoUrl: null,
+                      }));
+                    }}
+                    roomCode={roomCode}
+                  />
+                ) : (
+                  <p className="memory-wall-no-movie">
+                    Only the host can choose a movie for this memory.
+                  </p>
+                )}
+              </MemoryCard>
             )}
           </section>
         )}

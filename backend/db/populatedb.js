@@ -102,6 +102,17 @@ CREATE TABLE IF NOT EXISTS room_memories (
   youtube_videos JSONB NOT NULL DEFAULT '[]'::jsonb
 );
 
+CREATE TABLE IF NOT EXISTS room_memory_comments (
+  id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  room_code VARCHAR(10) NOT NULL REFERENCES room_memories(room_code) ON DELETE CASCADE,
+  author_name VARCHAR(50) NOT NULL,
+  comment_text TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS room_memory_comments_room_created_idx
+  ON room_memory_comments (room_code, created_at, id);
+
 ALTER TABLE room_memories ADD COLUMN IF NOT EXISTS media_type VARCHAR(10);
 ALTER TABLE room_memories ADD COLUMN IF NOT EXISTS youtube_video_id VARCHAR(11);
 ALTER TABLE room_memories ADD COLUMN IF NOT EXISTS youtube_video_title TEXT;

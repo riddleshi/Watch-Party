@@ -897,6 +897,7 @@ module.exports = {
   getMemories,
   getRoomMemory,
   getRoomMemoryComments,
+  addRoomMemoryComment,
   getRoomPreview,
   getRoomJoin,
   movieSearch,
@@ -910,6 +911,5 @@ module.exports = {
   setAdmissionLock,
   setRoomMemoryMovie,
   setRoomMemoryMediaType,
-  addRoomMemoryComment,
   terminateRoom,
 };
