@@ -3,6 +3,9 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { apiRequest } from '../api.js';
 import './personal-dashboard.css';
 
+// Small view components composed by PersonalDashboardPage's route-selected screen.
+
+// Renders the saved image when present, otherwise a stable initial derived from the user's name.
 function Avatar({ user, size = 'regular' }) {
   const label = user.displayName || user.username || 'Member';
   return (
@@ -12,6 +15,7 @@ function Avatar({ user, size = 'regular' }) {
   );
 }
 
+// Supplies shared navigation, alerts, and page layout to every account dashboard screen.
 function AccountFrame({ children, screen, user, onSignOut, error }) {
   return (
     <main className="account-app">
@@ -34,6 +38,7 @@ function AccountFrame({ children, screen, user, onSignOut, error }) {
         <nav aria-label="Account navigation" className="home-nav account-header-nav">
           <Link to="/">Home</Link>
           <Link aria-current={screen === 'profile' || screen === 'avatar' ? 'page' : undefined} to="/dashboard/profile">Profile</Link>
+          <Link aria-current={screen === 'friends' ? 'page' : undefined} to="/dashboard/friends">Friends</Link>
           <Link aria-current={screen === 'security' ? 'page' : undefined} to="/dashboard/security">Security</Link>
           <button className="account-signout-pill" onClick={onSignOut} type="button">Sign out</button>
         </nav>
@@ -46,6 +51,7 @@ function AccountFrame({ children, screen, user, onSignOut, error }) {
   );
 }
 
+// Shared heading component used by overview, profile, security, friends, and avatar-crop screens.
 function PageHeading({ eyebrow, title, description }) {
   return (
     <div className="account-page-heading">
@@ -56,6 +62,7 @@ function PageHeading({ eyebrow, title, description }) {
   );
 }
 
+// Renders the overview route and navigates to profile/security routes from its shortcut cards.
 function OverviewScreen({ user }) {
   const navigate = useNavigate();
   const displayName = user.displayName || user.username;
@@ -117,12 +124,14 @@ function OverviewScreen({ user }) {
   );
 }
 
+// Renders profile editing and calls the parent callback after the API accepts an update.
 function ProfileScreen({ user, onUserUpdated, onChooseAvatar }) {
   const [displayName, setDisplayName] = useState(user.displayName || user.username || '');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  // Submits editable fields through the credentialed API helper and forwards the returned user upward.
   async function saveProfile(event) {
     event.preventDefault();
     setBusy(true);
@@ -179,6 +188,7 @@ function ProfileScreen({ user, onUserUpdated, onChooseAvatar }) {
   );
 }
 
+// Password form embedded by SecurityScreen; parent refreshes session data after a successful change.
 function PasswordForm({ onPasswordChanged }) {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -187,6 +197,7 @@ function PasswordForm({ onPasswordChanged }) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  // Validates matching entries before calling the password endpoint and clears secrets after success.
   async function changePassword(event) {
     event.preventDefault();
     setMessage('');
@@ -248,6 +259,7 @@ function PasswordForm({ onPasswordChanged }) {
   );
 }
 
+// Renders password and device-session controls; callbacks are supplied by PersonalDashboardPage.
 function SecurityScreen({ sessions, sessionsError, onRefreshSessions, onRevokeSession, onRevokeOthers }) {
   const [sessionBusy, setSessionBusy] = useState(false);
   return (
@@ -290,6 +302,7 @@ function SecurityScreen({ sessions, sessionsError, onRefreshSessions, onRevokeSe
   );
 }
 
+// Loads the chosen local image, tracks crop gestures, then returns a square JPEG data URL to its parent.
 function AvatarCropScreen({ user, imageUrl, onChooseImage, onSave, onCancel }) {
   const [zoom, setZoom] = useState(1);
   const [position, setPosition] = useState({ x: 50, y: 50 });
@@ -299,6 +312,7 @@ function AvatarCropScreen({ user, imageUrl, onChooseImage, onSave, onCancel }) {
   const stageRef = useRef(null);
   const dragRef = useRef(null);
 
+  // Reads natural dimensions once per chosen image so pointer math uses its actual crop overflow.
   useEffect(() => {
     if (!imageUrl) return undefined;
     const image = new Image();
@@ -307,12 +321,14 @@ function AvatarCropScreen({ user, imageUrl, onChooseImage, onSave, onCancel }) {
     image.src = imageUrl;
   }, [imageUrl]);
 
+  // Captures the pointer origin and crop position so dragging stays continuous outside the stage bounds.
   function onPointerDown(event) {
     if (!imageSize) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = { x: event.clientX, y: event.clientY, position };
   }
 
+  // Converts pointer movement into clamped normalized crop coordinates based on image overflow.
   function onPointerMove(event) {
     if (!dragRef.current || !stageRef.current || !imageSize) return;
     const stage = stageRef.current.getBoundingClientRect();
@@ -325,10 +341,12 @@ function AvatarCropScreen({ user, imageUrl, onChooseImage, onSave, onCancel }) {
     });
   }
 
+  // Ends the current drag; pointer capture keeps this event associated with the crop stage.
   function onPointerUp() {
     dragRef.current = null;
   }
 
+  // Draws the selected square region to canvas and delegates persistence to the dashboard parent.
   async function saveCrop() {
     if (!imageUrl || !imageSize) return;
     setBusy(true);
@@ -400,6 +418,244 @@ function AvatarCropScreen({ user, imageUrl, onChooseImage, onSave, onCancel }) {
   );
 }
 
+// Friend dashboard screen: searches users, polls current relationships, and submits friend actions.
+function FriendsScreen() {
+  const [query, setQuery] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [friends, setFriends] = useState([]);
+  const [requests, setRequests] = useState([]);
+  const [busyId, setBusyId] = useState(null);
+  const [loadingFriends, setLoadingFriends] = useState(true);
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  // Refreshes the current list after a mutation and reports API errors in the screen.
+  async function refreshFriends() {
+    try {
+      const result = await apiRequest('/friends');
+      setFriends(result.friends);
+      setRequests(result.requests);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Unable to load friends.');
+    } finally {
+      setLoadingFriends(false);
+    }
+  }
+
+  // Loads friends/requests immediately and every ten seconds; cleanup aborts in-flight fetches and polling.
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    // The poll reuses this loader; the active flag prevents state writes after unmount.
+    async function loadFriends() {
+      try {
+        const result = await apiRequest('/friends', { signal: controller.signal });
+        if (active) {
+          setFriends(result.friends);
+          setRequests(result.requests);
+          setError('');
+        }
+      } catch (requestError) {
+        if (active && !controller.signal.aborted) {
+          setError(requestError instanceof Error ? requestError.message : 'Unable to load friends.');
+        }
+      } finally {
+        if (active) setLoadingFriends(false);
+      }
+    }
+
+    loadFriends();
+    const refreshTimer = window.setInterval(loadFriends, 10000);
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearInterval(refreshTimer);
+    };
+  }, []);
+
+  // Debounces search by 250ms and aborts stale requests when the query changes or becomes too short.
+  useEffect(() => {
+    const term = query.trim();
+    if (term.length < 2) {
+      setSearchResults([]);
+      setSearching(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setSearchResults([]);
+    setSearching(true);
+    const searchTimer = window.setTimeout(() => {
+      apiRequest(`/users/search?q=${encodeURIComponent(term)}`, { signal: controller.signal })
+        .then((result) => setSearchResults(result.users))
+        .catch((requestError) => {
+          if (!controller.signal.aborted) setError(requestError.message);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSearching(false);
+        });
+    }, 250);
+
+    return () => {
+      window.clearTimeout(searchTimer);
+      controller.abort();
+    };
+  }, [query]);
+
+  // Sends a request for the chosen user, then refreshes relationships to reflect the pending state.
+  async function sendRequest(recipientId) {
+    setBusyId(recipientId);
+    setError('');
+    setMessage('');
+    try {
+      await apiRequest('/friends/request', {
+        method: 'POST',
+        body: JSON.stringify({ recipientId }),
+      });
+      setMessage('Friend request sent.');
+      await refreshFriends();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Unable to send the friend request.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  // Accepts/declines an incoming request and refreshes the list after the server confirms the change.
+  async function respondRequest(requestId, action) {
+    setBusyId(requestId);
+    setError('');
+    setMessage('');
+    try {
+      await apiRequest(`/friends/request/${requestId}/${action}`, { method: 'POST' });
+      setMessage(action === 'accept' ? 'Friend request accepted.' : 'Friend request declined.');
+      await refreshFriends();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Unable to update the friend request.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  // Derives the relationship badge from friend/request state to prevent duplicate add actions.
+  function relationshipFor(personId) {
+    if (friends.some((friend) => friend.id === personId)) return 'friend';
+    return requests.find((request) => request.userId === personId)?.direction || '';
+  }
+
+  const searchTermLength = query.trim().length;
+  return (
+    <>
+      <PageHeading eyebrow="SOCIAL / FRIENDS" title="Friends" description="Find people and manage your friend requests." />
+      {error && <p className="account-inline-message account-inline-error" role="alert">{error}</p>}
+      {message && <p className="account-inline-message account-inline-success" role="status">{message}</p>}
+      <section className="account-social-panel">
+        <div className="account-panel-heading">
+          <div>
+            <p className="account-panel-kicker">FIND PEOPLE</p>
+            <h2>Search for friends</h2>
+          </div>
+        </div>
+        <label className="account-field">
+          <span>Username or email</span>
+          <input
+            autoComplete="off"
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Type at least 2 characters"
+            type="search"
+            value={query}
+          />
+        </label>
+        {searching && <p aria-live="polite" className="account-empty-sessions">Searching…</p>}
+        {!searching && searchTermLength >= 2 && searchResults.length === 0 && (
+          <p className="account-empty-sessions">No accounts found.</p>
+        )}
+        {searchResults.length > 0 && (
+          <div className="account-social-list">
+            {searchResults.map((person) => {
+              const relationship = relationshipFor(person.id);
+              return (
+                <article className="account-social-row" key={person.id}>
+                  <Avatar size="regular" user={person} />
+                  <div><strong>{person.displayName}</strong><span>@{person.username}</span></div>
+                  {relationship === 'friend' ? (
+                    <span className="account-status-pill">Friends</span>
+                  ) : relationship === 'outgoing' ? (
+                    <span className="account-status-pill">Pending</span>
+                  ) : relationship === 'incoming' ? (
+                    <span className="account-status-pill">Request received</span>
+                  ) : (
+                    <button
+                      className="account-button account-button-outline"
+                      disabled={busyId === person.id}
+                      onClick={() => sendRequest(person.id)}
+                      type="button"
+                    >
+                      {busyId === person.id ? 'Sending…' : 'Add friend'}
+                    </button>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+      <section className="account-social-panel">
+        <div className="account-panel-heading"><div><p className="account-panel-kicker">REQUESTS</p><h2>Friend requests</h2></div></div>
+        {requests.length ? requests.map((request) => (
+          <article className="account-social-row" key={request.id}>
+            <Avatar size="regular" user={request} />
+            <div>
+              <strong>{request.displayName}</strong>
+              <span>{request.direction === 'incoming' ? 'Incoming request' : 'Request sent'}</span>
+            </div>
+            {request.direction === 'incoming' ? (
+              <div className="account-social-actions">
+                <button
+                  className="account-button account-button-dark"
+                  disabled={busyId === request.id}
+                  onClick={() => respondRequest(request.id, 'accept')}
+                  type="button"
+                >
+                  Accept
+                </button>
+                <button
+                  className="account-button account-button-outline"
+                  disabled={busyId === request.id}
+                  onClick={() => respondRequest(request.id, 'decline')}
+                  type="button"
+                >
+                  Decline
+                </button>
+              </div>
+            ) : <span className="account-status-pill">Pending</span>}
+          </article>
+        )) : (
+          <p className="account-empty-sessions">
+            {loadingFriends ? 'Loading requests…' : 'No pending friend requests.'}
+          </p>
+        )}
+      </section>
+      <section className="account-social-panel">
+        <div className="account-panel-heading"><div><p className="account-panel-kicker">FRIENDS</p><h2>Your friends</h2></div></div>
+        {friends.length ? friends.map((friend) => (
+          <article className="account-social-row" key={friend.id}>
+            <Avatar size="regular" user={friend} />
+            <div><strong>{friend.displayName}</strong><span>@{friend.username}</span></div>
+            <span className="account-status-pill">Friends</span>
+          </article>
+        )) : (
+          <p className="account-empty-sessions">
+            {loadingFriends ? 'Loading friends…' : 'No friends added yet.'}
+          </p>
+        )}
+      </section>
+    </>
+  );
+}
+
+// Main route component imported by App.jsx; owns session/profile data and selects account sub-screens.
 export function PersonalDashboardPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -412,8 +668,10 @@ export function PersonalDashboardPage() {
   const [loading, setLoading] = useState(true);
   const screen = location.pathname.endsWith('/profile') ? 'profile'
     : location.pathname.endsWith('/security') ? 'security'
+      : location.pathname.endsWith('/friends') ? 'friends'
       : location.pathname.endsWith('/avatar') ? 'avatar' : 'dashboard';
 
+  // Checks the Passport session before rendering private account views; redirects unauthenticated users.
   useEffect(() => {
     let active = true;
     apiRequest('/profile')
@@ -430,10 +688,12 @@ export function PersonalDashboardPage() {
     return () => { active = false; };
   }, [navigate]);
 
+  // Keeps crop preview state aligned with navigation-provided image data.
   useEffect(() => {
     setImageUrl(location.state?.imageUrl || '');
   }, [location.key, location.state]);
 
+  // Loads signed-in device sessions when SecurityScreen is selected.
   async function refreshSessions() {
     setSessionsError('');
     try {
@@ -444,10 +704,12 @@ export function PersonalDashboardPage() {
     }
   }
 
+  // Avoids querying sessions on unrelated dashboard routes.
   useEffect(() => {
     if (user && screen === 'security') refreshSessions();
   }, [user, screen]);
 
+  // Validates the chosen file before creating a temporary object URL for the crop route.
   function selectImage(file) {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -465,6 +727,7 @@ export function PersonalDashboardPage() {
     navigate('/dashboard/avatar', { state: { imageUrl: url } });
   }
 
+  // Ends the Passport session and returns the user to the sign-in page.
   async function signOut() {
     setError('');
     try {
@@ -475,6 +738,7 @@ export function PersonalDashboardPage() {
     }
   }
 
+  // Revokes one other session, then refreshes the displayed session list.
   async function revokeSession(id) {
     try {
       await apiRequest('/sessions/revoke', { method: 'POST', body: JSON.stringify({ id }) });
@@ -484,6 +748,7 @@ export function PersonalDashboardPage() {
     }
   }
 
+  // Revokes every other session and refreshes the list while preserving this browser's session.
   async function revokeOtherSessions() {
     try {
       await apiRequest('/sessions/revoke-others', { method: 'POST' });
@@ -493,6 +758,7 @@ export function PersonalDashboardPage() {
     }
   }
 
+  // Persists the cropped avatar through the profile API, then returns to the profile screen.
   async function saveAvatar(avatarUrl) {
     const result = await apiRequest('/profile', {
       method: 'PUT',
@@ -513,6 +779,7 @@ export function PersonalDashboardPage() {
       <input accept="image/*" className="account-file-input" onChange={(event) => selectImage(event.target.files?.[0])} ref={fileInputRef} type="file" />
       {screen === 'dashboard' && <OverviewScreen user={user} />}
       {screen === 'profile' && <ProfileScreen onChooseAvatar={() => fileInputRef.current?.click()} onUserUpdated={setUser} user={user} />}
+      {screen === 'friends' && <FriendsScreen />}
       {screen === 'security' && <SecurityScreen onRefreshSessions={refreshSessions} onRevokeOthers={revokeOtherSessions} onRevokeSession={revokeSession} sessions={sessions} sessionsError={sessionsError} />}
       {screen === 'avatar' && <AvatarCropScreen imageUrl={imageUrl} onCancel={() => { if (imageUrl.startsWith('blob:')) URL.revokeObjectURL(imageUrl); setImageUrl(''); navigate('/dashboard/profile'); }} onChooseImage={() => fileInputRef.current?.click()} onSave={saveAvatar} user={user} />}
     </AccountFrame>

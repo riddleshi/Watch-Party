@@ -3,6 +3,7 @@ const roomController = require('../controllers/roomController');
 
 const router = express.Router();
 
+// The facade preserves these route imports while delegating each endpoint to room/ domain modules.
 router.post('/createRoom', roomController.createRoom);
 router.post('/room/:roomCode/terminate', roomController.terminateRoom);
 router.get('/movieSearch', roomController.movieSearch);

@@ -9,6 +9,19 @@ class TmdbError extends Error {
   }
 }
 
+// the function below works the following way: 
+// 1. It takes a path and optional parameters.
+// 2. It constructs a URL with the base API URL and the provided path.
+// 3. It adds the provided parameters to the URL's search parameters.
+// 4. It makes a GET request to the constructed URL with the appropriate headers.
+// 5. If the response is not successful, it throws a TmdbError.
+// 6. If the response is successful, it attempts to parse the JSON.
+// 7. If parsing fails, it throws a TmdbError.
+// 8. If parsing succeeds, it returns the parsed data.
+// and where is this tmdberror? it is defined at the top of the file as a custom error class 
+// that extends the built-in Error class. It takes a status code and a message as parameters 
+// and sets them as properties on the error instance. 
+// This allows for more specific error handling related to TMDB API requests.
 async function requestTmdb(path, params = {}) {
   const token = process.env.TMDB_READ_ACCESS_TOKEN?.trim();
   if (!token) {

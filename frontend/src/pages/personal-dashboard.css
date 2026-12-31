@@ -1,3 +1,4 @@
+/* Imported by PersonalDashboardPage.jsx; styles the shared account shell and each dashboard screen. */
 .account-app {
   --account-ink: #202522;
   --account-muted: #767d77;
@@ -1569,3 +1570,68 @@
     margin-top: 37px;
   }
 }
+
+  .account-social-panel {
+    margin-bottom: 18px;
+    padding: 18px;
+    border: 3px solid var(--account-ink);
+    border-radius: 10px;
+    background: var(--account-paper);
+    color: var(--account-ink);
+    box-shadow: 4px 4px 0 var(--account-ink);
+  }
+
+  .account-social-list {
+    display: grid;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .account-social-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid #d7ccc4;
+  }
+
+  .account-social-row:last-child {
+    border-bottom: 0;
+  }
+
+  .account-social-row > div {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .account-social-row > div strong {
+    overflow: hidden;
+    font-size: 13px;
+    text-overflow: ellipsis;
+  }
+
+  .account-social-row > div span {
+    color: #746860;
+    font-size: 11px;
+  }
+
+  .account-social-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+
+  @media (max-width: 680px) {
+    .account-social-row {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .account-social-row > .account-button,
+    .account-social-row > .account-status-pill,
+    .account-social-actions {
+      grid-column: 2;
+      justify-self: start;
+    }
+  }

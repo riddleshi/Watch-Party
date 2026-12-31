@@ -54,8 +54,6 @@ Requirements: Node.js 20.19+ and PostgreSQL.
    SESSION_SECRET=paste_a_random_secret_here
    WEB_ORIGIN=http://localhost:5173
    TMDB_READ_ACCESS_TOKEN=
-   ONESIGNAL_APP_ID=
-   ONESIGNAL_REST_API_KEY=
    ```
 
    Generate a session secret with
@@ -64,12 +62,7 @@ Requirements: Node.js 20.19+ and PostgreSQL.
    commit `.env` or share its contents.
 3. Configure the frontend's public settings by copying
    `frontend/.env.example` to `frontend/.env`. Set `VITE_API_URL` if the API is
-   not at `http://localhost:8080`, and set `VITE_ONESIGNAL_APP_ID` to the
-   OneSignal App ID. In OneSignal, enable Web Push for the deployed site origin.
-   The REST API key belongs only in the repository-root `.env`; never put it in
-   a `VITE_` variable. Web push requires HTTPS in production (localhost is
-   supported for development). Users must enable notifications from
-   Dashboard → Friends on each device.
+   not at `http://localhost:8080`.
 4. From the repository root, install dependencies, then create the database
    table. Either use the root script:
 
@@ -88,7 +81,7 @@ Requirements: Node.js 20.19+ and PostgreSQL.
 
    The script reads `.env` from the repository root, creates the `player`,
    `rooms`, and `room_participants` tables, adds missing room columns, and
-   creates the social, invitation, history, and memory tables idempotently,
+   creates the friend-request, friendship, and memory tables idempotently,
    links signed-in room participants to their accounts, and does not add sample
    users.
 5. From the repository root, start the frontend and API:
@@ -147,25 +140,19 @@ password prompt or directly to `/lobby/:roomCode` after a successful join.
 The global Memory Wall is at `/memory-wall`; `/memory-wall?room=CODE` highlights
 that room's memory for its members.
 
-## Friends, push invites, and history
+## Friends
 
-The protected dashboard includes **Friends** and **History**. Friend search
-uses `GET /users/search?q=...`; friend requests use `GET /friends`,
+The protected dashboard's **Friends** screen at `/dashboard/friends` searches
+by username, display name, or email. Search results show public profile details
+only; email addresses are never returned. Users can send requests, see incoming
+and outgoing requests, accept or decline incoming requests, and view accepted
+friends. The API uses `GET /users/search?q=...`, `GET /friends`,
 `POST /friends/request`, and `POST /friends/request/:requestId/:action`.
-`POST /friends/:friendId/room-invite` sends a OneSignal web push to the friend's
-external user ID. Invites use a random 24-hour, one-time token stored as a hash;
-the token is bound to the invited account and permits that account to enter a
-private room without sharing its room password. The invited user must sign in
-with that account. The frontend registers the browser subscription with
-OneSignal only after the user opts in; the backend REST key is never sent to the
-browser.
+Friend requests and relationships are stored in PostgreSQL. Run
+`npm run db:populate` to create the tables idempotently.
 
-Personal watch history is available at `GET /history` with optional `query`,
-`from`, and `to` filters, and `GET /history/:roomCode` for party details.
-Ending a room writes its memory and each signed-in participant's history row
-within the same database transaction. History includes the room source, saved
-video title when available, participants, and elapsed room duration. Anonymous
-participants cannot have a personal account history entry.
+Room push invitations and personal watch history from the older archive are not
+part of this friend-search integration.
 
 The creator receives a separate random host credential. Its bcrypt hash is
 stored in the database; the credential itself stays in the creator's browser
