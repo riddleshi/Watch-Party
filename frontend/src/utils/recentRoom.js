@@ -1,17 +1,6 @@
 const RECENT_ROOM_KEY = 'watch-party.recent-room';
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{5,10}$/;
 
-//this file contains utility functions for handling recent 
-// room information in the frontend of the application.
-// the functions work the following way:
-// readRecentRoom(storage) reads the recent room information from 
-// the provided storage object (e.g., localStorage).
-// saveRecentRoom(storage, { roomCode, name, role }) saves the recent room 
-// information to the provided storage object.
-// it validates the room code and role before saving, throwing an error if 
-// they are invalid.
-
-
 export function readRecentRoom(storage) {
   const storedRoom = storage.getItem(RECENT_ROOM_KEY);
   if (!storedRoom) return null;
