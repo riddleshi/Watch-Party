@@ -1,6 +1,11 @@
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{5,10}$/i;
 const ROOM_PAGE_NAMES = new Set(['room', 'roomPreview']);
 
+//this file contains utility functions for handling room codes in the 
+// frontend of the application. the parameter value is the room code 
+// string that needs to be parsed and validated.
+// it is gotten from the user input or from a URL. 
+// the function checks if the value is a valid room code or a valid invite link.
 export function parseRoomCode(value) {
   if (typeof value !== 'string') return null;
   const input = value.trim();
