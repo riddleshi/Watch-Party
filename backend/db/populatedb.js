@@ -28,6 +28,32 @@ ALTER TABLE player ADD COLUMN IF NOT EXISTS display_name VARCHAR(80);
 ALTER TABLE player ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 UPDATE player SET display_name = username WHERE display_name IS NULL;
 
+CREATE TABLE IF NOT EXISTS friend_requests (
+  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  requester_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  recipient_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  status VARCHAR(10) NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'accepted', 'declined')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (requester_id <> recipient_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS friend_requests_pending_pair_uq
+  ON friend_requests (
+    LEAST(requester_id, recipient_id),
+    GREATEST(requester_id, recipient_id)
+  )
+  WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS friendships (
+  player_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  friend_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (player_id, friend_id),
+  CHECK (player_id <> friend_id)
+);
+
 CREATE TABLE IF NOT EXISTS rooms (
   room_code VARCHAR(10) PRIMARY KEY,
   name VARCHAR(100) NOT NULL,

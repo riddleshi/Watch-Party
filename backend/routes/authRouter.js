@@ -1,6 +1,7 @@
 const express = require('express');
 const passport = require('passport');
 const authController = require('../controllers/authController');
+const socialController = require('../controllers/socialController');
 
 const router = express.Router();
 
@@ -41,5 +42,14 @@ router.post('/sessions/revoke-others', authController.requireAuthentication, asy
     return next(error);
   }
 });
+// Social endpoints require Passport authentication and delegate request logic to socialController.js.
+router.get('/users/search', authController.requireAuthentication, socialController.searchUsers);
+router.get('/friends', authController.requireAuthentication, socialController.getFriends);
+router.post('/friends/request', authController.requireAuthentication, socialController.sendFriendRequest);
+router.post(
+  '/friends/request/:requestId/:action',
+  authController.requireAuthentication,
+  socialController.respondFriendRequest,
+);
 
 module.exports = router;

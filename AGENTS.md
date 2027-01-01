@@ -42,6 +42,7 @@ ask the project owner before replacing the stack.
 
 - Register with username, email, and password.
 - Log in to reach an account dashboard.
+- Search for other users and manage friend requests from the Friends dashboard.
 - Later: dashboard can expose room history and favorite media.
 - Admin sign-in/control panel is a separate role/feature and is not part of this
   initial authentication skeleton.
@@ -119,13 +120,67 @@ restarts. Do not return password hashes or session contents from API routes.
   chat, playlist, playback state, and sync event broadcasts.
 - `backend/config/passport.js` — Passport Local strategy and session serialization.
 - `backend/controllers/authController.js` — register, login, logout, session check.
+- `backend/controllers/socialController.js` — authenticated user search, friend
+  requests, and friend-list responses.
+- `backend/controllers/roomController.js` — compatibility export facade used by
+  `routes/roomRouter.js`; implementations are grouped under
+  `backend/controllers/room/`.
+- `backend/controllers/room/accessController.js` — room creation, safe invite
+  preview, room details, and guest admission.
+- `backend/controllers/room/lobbyController.js` — host/guest lobby authorization,
+  participant snapshots, and admission-lock changes.
+- `backend/controllers/room/lifecycleController.js` — end-room validation,
+  optional memory snapshot preparation, and post-commit socket notification.
+- `backend/controllers/room/memoryController.js` and `memoryHelpers.js` — saved
+  memories, comments, movie lookup, media authorization, and YouTube history shaping.
+- `backend/controllers/room/helpers.js` — shared room validation, credential,
+  response-shaping, and error helpers imported by the controller modules.
 - `backend/routes/authRouter.js` — authentication endpoints.
+- `backend/routes/roomRouter.js` — room HTTP endpoints and the room-controller
+  facade they call.
 - `backend/db/pool.js` — PostgreSQL connection pool, using `DB_HOST`, `DB_USER`,
   `DB_NAME`, `DB_PASSWORD`, and `DB_PORT`.
-- `backend/db/queries.js` — parameterized SQL helpers, following the reference
-  project's query-module pattern.
+- `backend/db/queries.js` — compatibility facade that re-exports the domain
+  query modules, preserving existing imports and the shared mutable export object
+  used by tests.
+- `backend/db/playerQueries.js`, `roomLifecycleQueries.js`,
+  `roomParticipantQueries.js`, `memoryQueries.js`, and `socialQueries.js` —
+  parameterized SQL grouped by player, room lifecycle, participant, memory, and
+  social domains. Each module uses the shared pool from `pool.js`.
 - `backend/db/populatedb.js` — initial `player` table creation, following the
   reference project's `Client`/SQL-constant pattern.
+- `backend/realtime/roomRealtime.js` — compatibility entry point that resolves
+  query dependencies, installs Socket.IO authorization, and preserves the public
+  `initialPlaybackState` and `parseYouTubeVideoId` exports.
+- `backend/realtime/room/authorization.js` — validates handshake credentials and
+  attaches trusted identity to the socket.
+- `backend/realtime/room/connection.js` — initializes participant presence and
+  sends the first room snapshot.
+- `backend/realtime/room/playbackState.js` and `playbackHandlers.js` — sanitize
+  stored playlist/playback state and handle ordered playback/control events.
+- `backend/realtime/room/presenceHandlers.js`, `chatHandlers.js`, and
+  `bathroomHandlers.js` — handle reconnect grace, ephemeral chat, and unanimous
+  bathroom-break voting.
+- `backend/realtime/room/state.js` — process-local presence/chat/bathroom maps,
+  event-state helpers, and per-room mutation queues.
+
+## Backend request and event flow
+
+- HTTP room calls enter `backend/routes/roomRouter.js`, which invokes the stable
+  `backend/controllers/roomController.js` facade. That facade re-exports the
+  focused endpoint modules under `backend/controllers/room/`.
+- Controllers validate and authorize requests, then call `backend/db/queries.js`.
+  The facade re-exports domain query functions; those functions use the shared
+  `pg` pool and parameterized SQL. Room join/activation and termination checks
+  use transactions and room-row locks to preserve capacity and lifecycle rules.
+- `backend/server.js` creates the HTTP/Socket.IO server and calls
+  `installRoomRealtime` from `backend/realtime/roomRealtime.js`. The auth
+  middleware sets trusted socket identity before `connection.js` creates room
+  presence and sends `room:joined`.
+- Connection setup registers focused event modules. Playback handlers serialize
+  writes per room, persist through the query facade, then broadcast updates;
+  presence, chat, and bathroom handlers update their bounded in-memory state and
+  emit their corresponding events. The frontend room page consumes these events.
 
 ## API contract
 
@@ -138,6 +193,10 @@ API base URL is `http://localhost:8080` in development:
 | `POST` | `/login` | JSON body `{ "email", "password" }`; starts an authenticated session. |
 | `POST` | `/logout` | Destroys the current session and clears its cookie. |
 | `GET` | `/profile` | Returns the signed-in user; returns `401` if unauthenticated. |
+| `GET` | `/users/search?q=` | Requires a signed-in user; searches usernames, display names, and emails without returning email addresses. |
+| `GET` | `/friends` | Requires a signed-in user; returns their friends and pending incoming/outgoing requests. |
+| `POST` | `/friends/request` | Requires a signed-in user and `{ "recipientId" }`; sends a friend request. |
+| `POST` | `/friends/request/:requestId/:action` | Requires a signed-in user; accepts or declines an incoming request with `action` set to `accept` or `decline`. |
 | `POST` | `/room/:roomCode/terminate` | Requires `X-Room-Host-Token`; ends the room, deactivates participants, and saves a memory snapshot in one transaction. Repeating the request is harmless. |
 | `GET` | `/memories` | Lists public room memories newest first; private memories are not included. |
 | `GET` | `/room/:roomCode/memory` | Returns a room memory; private rooms require the host token or a participant token. |
@@ -236,8 +295,9 @@ the API's CORS allowlist.
    Keep feature changes focused and update this handoff when decisions/routes
    change.
 5. Continue Module 1 in small coordinated slices. Basic room setup, invite
-   joining, real-time participants, and synchronized YouTube playback exist;
-   friend search/invites, favorites, and other video sources are still absent.
+   joining, real-time participants, synchronized YouTube playback, friend
+   search, and friend requests exist. Friend room push invitations, favorites,
+   and other video sources are still absent.
 6. Render is the selected host for the persistent Express/Socket.IO API. Do not
    scale horizontally until a shared Socket.IO adapter is configured.
 7. Keep credentials and session secrets out of logs, responses, and source
